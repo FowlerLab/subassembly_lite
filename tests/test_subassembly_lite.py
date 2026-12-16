@@ -198,6 +198,10 @@ def test_hgvs_translation_cases():
     assert res_3ins[1] == "p.Ala2fs"
     assert res_3ins[4] == "A2fs"
 
+    # Independent substitution + codon-aligned in-frame 3-bp insertion
+    res_sub_ins = translate_genotype("4G>A;13insGGT", orf, prot)
+    assert res_sub_ins[4] == "A2T|L4LG"
+
     res_off = translate_genotype("-10A>G;4G>A;50C>T", orf, prot)
     assert res_off[0] == "c.4G>A"
     assert res_off[6] == "-10A>G;50C>T"

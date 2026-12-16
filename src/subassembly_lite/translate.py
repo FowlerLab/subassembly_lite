@@ -284,31 +284,33 @@ def translate_genotype(
         )
 
     # In-frame indels (possibly combined with substitutions)
-    # Handle clean single/multiple in-frame 3n deletions + independent substitutions codon-by-codon
+    # Handle clean in-frame 3n deletions and/or 3n insertions + independent substitutions codon-by-codon
     all_dels_inframe = all((e - s + 1) % 3 == 0 for s, e in del_runs)
-    if not ins_by_pos and all_dels_inframe:
-        # Check if any substitution overlaps a deletion codon span
-        del_codon_ranges: list[tuple[int, int, int, int]] = []  # (c_start, c_end_incl, s_pos, e_pos)
-        del_covered_codons: set[int] = set()
+    all_ins_inframe = all(len(seqs) == 1 and len(seqs[0]) % 3 == 0 and (pos - 1) % 3 == 0 for pos, seqs in ins_by_pos.items())
+    if all_dels_inframe and all_ins_inframe:
+        del_codon_ranges: list[tuple[int, int, int, int]] = []
+        indel_covered_codons: set[int] = set()
         for s_pos, e_pos in del_runs:
             cs = (s_pos - 1) // 3
             ce = (e_pos - 1) // 3
             del_codon_ranges.append((cs, ce, s_pos, e_pos))
             for ci in range(cs, ce + 1):
-                del_covered_codons.add(ci)
+                indel_covered_codons.add(ci)
+        for pos in ins_by_pos:
+            ci = max(0, (pos - 1) // 3 - 1)
+            indel_covered_codons.add(ci)
 
         sub_codons: dict[int, list[tuple[int, str, str]]] = defaultdict(list)
         overlap_sub = False
         for pos, alt_b in subs_by_pos.items():
             ci = (pos - 1) // 3
-            if ci in del_covered_codons:
+            if ci in indel_covered_codons:
                 overlap_sub = True
                 break
             sub_codons[ci].append(((pos - 1) % 3, orf_seq[pos - 1], alt_b))
 
         if not overlap_sub:
             events: list[tuple[int, str, list[str], list[str], list[str], list[str]]] = []
-            # Each event: (sort_codon, hgvsp_tok, codon_chgs, codon_hgvs, aa_chgs, aa_hgvs)
 
             for ci, edits in sub_codons.items():
                 aa_pos = ci + 1
@@ -328,6 +330,26 @@ def translate_genotype(
                     ch = f"{ci * 3 + 1}_{ci * 3 + 3}delins{alt_codon}"
                 p_tok = f"{_aa3(ref_a)}{aa_pos}=" if ref_a == alt_a else f"{_aa3(ref_a)}{aa_pos}{_aa3(alt_a)}"
                 events.append((ci, p_tok, [f"{ref_codon}{aa_pos}{alt_codon}"], [ch], [f"{ref_a}{aa_pos}{alt_a}"], [p_tok]))
+
+            for pos, seqs in sorted(ins_by_pos.items()):
+                ins_dna = seqs[0]
+                ins_aa = _translate_dna(ins_dna)
+                ins_3 = "".join(_aa3(a) for a in ins_aa)
+                left_ci = max(0, (pos - 1) // 3 - 1)
+                right_ci = min(len(ref_protein) - 1, (pos - 1) // 3)
+                left_aa = ref_protein[left_ci]
+                right_aa = ref_protein[right_ci]
+                left_codon = orf_seq[left_ci * 3 : left_ci * 3 + 3]
+                p_tok = f"{_aa3(left_aa)}{left_ci + 1}_{_aa3(right_aa)}{right_ci + 1}ins{ins_3}"
+                aa_hgvs_tok = f"{_aa3(left_aa)}{left_ci + 1}_{_aa3(left_aa)}{left_ci + 1}delins{_aa3(left_aa)}{ins_3}"
+                events.append((
+                    left_ci,
+                    p_tok,
+                    [f"{left_codon}{left_ci + 1}{left_codon}{ins_dna}"],
+                    [f"{pos - 1}_{pos}ins{ins_dna}"],
+                    [f"{left_aa}{left_ci + 1}{left_aa}{ins_aa}"],
+                    [aa_hgvs_tok],
+                ))
 
             for cs, ce, s_pos, e_pos in del_codon_ranges:
                 n_del_codons = (e_pos - s_pos + 1) // 3
