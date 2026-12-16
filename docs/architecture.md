@@ -13,7 +13,7 @@ flowchart LR
     C --> D["3. Exact Barcode Graph (Pigeonhole + rapidfuzz)"]
     D --> E["4. O(N) Joint BC + Genotype Clustering & Consensus"]
     E --> F["5. HGVS Translation & Strict/Soft Filtering"]
-    F --> G["Pacybara CSVs + 8 QC PDFs + qc_report.html"]
+    F --> G["Pacybara CSVs + QC PDFs + qc_report.html"]
 ```
 
 ---

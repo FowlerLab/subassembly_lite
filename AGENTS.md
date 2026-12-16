@@ -22,7 +22,7 @@ subassembly_lite/
 │   ├── barcode_graph.py                 # Exact all-vs-all Levenshtein graph (pigeonhole + rapidfuzz)
 │   ├── cluster.py                       # O(N) Union-Find joint BC+genotype clustering + star consensus
 │   ├── translate.py                     # Pure-Python HGVS/protein translator, collision flags, CSV writer
-│   ├── qc.py                            # 8 Pacybara QC PDFs + summary.json + self-contained qc_report.html
+│   ├── qc.py                            # Pacybara QC PDFs + bcFrequencyUsability + summary.json + qc_report.html
 │   └── pipeline.py                      # End-to-end orchestration (`run_library`)
 ├── tests/
 │   └── test_subassembly_lite.py         # Unit + end-to-end synthetic tests (must stay fast & deterministic)
@@ -104,4 +104,4 @@ Inside `<workspace>/<fastq_stem>_clustering/`:
 - `clusters_transl.csv.gz` — All clusters prior to size/collision filtering (14 columns).
 - `clusters.csv.gz` — Pre-translation raw clusters (`virtualBarcode,upBarcode,reads,size,geno`).
 - `qc/summary.json` — Machine-readable run metrics (read counts, exception counts, cluster fates, timings).
-- `qc/qc_report.html` — Self-contained HTML report with all 8 embedded QC plots.
+- `qc/qc_report.html` — Self-contained HTML report with all embedded QC plots (including `bcFrequencyUsability` decile usability & coverage).

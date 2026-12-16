@@ -116,7 +116,7 @@ uv run subassembly-lite run pacybara_parameters.txt [OPTIONS]
 | `--omit-read-ids` | Omit pipe-delimited read IDs from output CSVs to save RAM/disk on 10M+ read runs. |
 | `--full-amplicon` | Align the entire plasmid/amplicon instead of the default active `[barcode .. ORF] ± 200 bp` window. |
 | `--keep-extract` | Also write intermediate `genoExtract.csv.gz` per-read extraction file. |
-| `--skip-qc` | Skip generating the 8 QC PDFs and `qc_report.html` (still writes `summary.json` metrics). |
+| `--skip-qc` | Skip generating the QC PDFs and `qc_report.html` (still writes `summary.json` metrics). |
 
 ### `subassembly-lite batch`
 
@@ -185,16 +185,18 @@ All outputs for a run are written under `<WORKSPACE>/<fastq_stem>_clustering/`:
 ├── clusters_transl_filtered.csv.gz    # Strict filter: size >= 2, zero collisions (9 columns)
 ├── clusters_transl_softfilter.csv.gz  # Main final map: size >= 2, clean + dominant collisions (14 columns)
 └── qc/
-    ├── qc_report.html                 # Self-contained HTML report with all 8 plots + summary stats
-    ├── summary.json                   # Machine-readable metrics (reads, exceptions, clusters, timings)
-    ├── bc_length_dist.pdf             # Extracted barcode length distribution
-    ├── bc_base_comp.pdf               # Per-position base composition of barcodes
-    ├── cluster_size_dist.pdf          # Pre- vs. post-clustering size distribution
-    ├── collision_fates.pdf            # Clean vs. dominant (>66.6%) vs. discarded collision clusters
-    ├── mut_spectrum.pdf               # Wild-type / silent / missense / nonsense / frameshift / indel breakdown
-    ├── orf_mut_profile.pdf            # Positional mutation density across the ORF
-    ├── qc_exceptions.pdf              # Read pass rate and exception breakdown
-    └── variant_coverage.pdf           # Distinct amino acid substitutions covered per position
+    ├── qc_report.html                 # Self-contained HTML report with all embedded plots + summary stats
+    ├── summary.json                   # Machine-readable metrics (reads, exceptions, clusters, barcode_frequency, timings)
+    ├── extractionQC.pdf               # Read pass rate and exception breakdown
+    ├── clusterSizes.pdf               # Pre-filter cluster size & uptag multiplicity distribution
+    ├── clusterSizes_softFilter.pdf    # Soft-filtered cluster size distribution
+    ├── compromisedBC.pdf              # Clean vs. dominant (>66.6%) vs. discarded collision clusters
+    ├── bcFrequencyUsability.pdf       # Ranked barcode usability, depth-binned fate (most → least frequent), and decile summary table
+    ├── pb_census.pdf                  # Wild-type / silent / missense / frameshift / in-frame indel breakdown
+    ├── pb_coverage.pdf                # Amino acid substitution coverage heatmap across the ORF
+    ├── jackpots.pdf                   # Ranked variant frequency check for jackpot clones
+    ├── nuclBias.pdf                   # Single- and multi-nucleotide substitution bias by codon position
+    └── barcodeBias_1.pdf              # Per-position base composition of extracted barcodes (and _2 for dual-tag)
 ```
 
 ### Column Schema — `clusters_transl_softfilter.csv.gz` & `clusters_transl.csv.gz`

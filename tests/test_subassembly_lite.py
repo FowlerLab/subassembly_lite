@@ -283,6 +283,9 @@ def test_end_to_end_synthetic_nonunique_and_error_merge(tmp_path: Path):
     assert summary["clusters"]["total_final_clusters"] == 3
     assert summary["clusters"]["nonunique_up_barcodes"] == 1
     assert (cfg.workspace / "reads_clustering" / "qc" / "qc_report.html").exists()
+    assert (cfg.workspace / "reads_clustering" / "qc" / "bcFrequencyUsability.pdf").exists()
+    assert "barcode_frequency" in summary
+    assert summary["barcode_frequency"]["total_unique_barcodes"] == 2
 
 
 def test_parse_fowlerlab_sample_sheet(tmp_path: Path):
@@ -303,3 +306,89 @@ def test_parse_fowlerlab_sample_sheet(tmp_path: Path):
     assert cfgs[0].bc_len == 16
     assert cfgs[0].max_diff == 1
     assert cfgs[1].title.endswith("_KSR1_activity_nterm")
+
+
+def test_barcode_frequency_usability_metrics_and_plot(tmp_path: Path):
+    """Verify Option C barcode-frequency metrics, top-50% counts, and high->low depth bin order."""
+    from subassembly_lite.qc import _plot_barcode_frequency_usability, compute_barcode_frequency_metrics
+    from subassembly_lite.translate import TranslatedCluster
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    amp, orf_s, orf_e, bc = _make_synthetic_amplicon()
+    cfg = RunConfig(
+        title="bc_freq_test",
+        infastq=tmp_path / "r.fastq.gz",
+        workspace=tmp_path / "ws",
+        amplicon_name="test",
+        amplicon_seq=amp,
+        barcode=bc,
+        orf_start=orf_s,
+        orf_end=orf_e,
+    )
+
+    def _tc(bc_seq: str, size: int, aa: str, coll: str = "") -> TranslatedCluster:
+        return TranslatedCluster(
+            virtual_barcode=bc_seq,
+            up_barcode=bc_seq,
+            reads=[],
+            size=size,
+            collision=coll,
+            up_tag_collision=coll,
+            geno="",
+            hgvsc="c.=",
+            hgvsp="p.=",
+            codon_changes="",
+            codon_hgvs="",
+            aa_changes=aa,
+            aa_change_hgvs="",
+            off_target="",
+        )
+
+    # Construct 10 unique barcodes covering all 4 fates and multiple depth bins:
+    # Top 5 (D1-D5):
+    #   BC01: 40 reads ambiguous collision (20 + 20) -> unusable
+    #   BC02: 20 reads dominant collision (16 + 4, 80% > 66.6%) -> usable (soft)
+    #   BC03..BC05: 12, 10, 8 reads clean -> usable (strict & soft)
+    # Bottom 5 (D6-D10):
+    #   BC06..BC07: 4, 2 reads clean -> usable
+    #   BC08..BC10: 1 read singletons -> unusable
+    translated = [
+        _tc("AAAAAAAAAAAAAAAA", 20, "A2V", "collision"),
+        _tc("AAAAAAAAAAAAAAAA", 20, "A3V", "collision"),
+        _tc("CCCCCCCCCCCCCCCC", 16, "A4V", "collision"),
+        _tc("CCCCCCCCCCCCCCCC", 4, "A5V", "collision"),
+        _tc("GGGGGGGGGGGGGGGG", 12, "A6V"),
+        _tc("TTTTTTTTTTTTTTTT", 10, "A7V"),
+        _tc("ACACACACACACACAC", 8, "A8V"),
+        _tc("GTGTGTGTGTGTGTGT", 4, "A9V"),
+        _tc("AGAGAGAGAGAGAGAG", 2, "A10V"),
+        _tc("CTCTCTCTCTCTCTCT", 1, "A11V"),
+        _tc("TATATAATATATATAT", 1, "A12V"),
+        _tc("CGCGCGCGCGCGCGCG", 1, "A13V"),
+    ]
+
+    metrics = compute_barcode_frequency_metrics(translated, cfg)
+    assert metrics["total_unique_barcodes"] == 10
+    top50 = metrics["top_50_pct"]
+    assert top50["n_barcodes"] == 5
+    assert top50["min_reads"] == 8
+    assert top50["usable_soft_n"] == 4       # BC02 (dom) + BC03..BC05 (clean)
+    assert top50["usable_strict_n"] == 3     # BC03..BC05
+    assert top50["usable_soft_fraction"] == 0.8
+    assert top50["usable_strict_fraction"] == 0.6
+    assert top50["aa_subs_covered"] == 4     # A4V, A6V, A7V, A8V
+
+    # Depth bins must be ordered most frequent -> least frequent ("31+" down to "1")
+    bin_labels = [b["label"] for b in metrics["depth_bins"]]
+    assert bin_labels == ["31+", "16–30", "9–15", "5–8", "3–4", "2", "1"]
+    assert metrics["depth_bins"][0]["ambiguous_pct"] == 100.0  # BC01 (40 reads)
+    assert metrics["depth_bins"][1]["dominant_pct"] == 100.0   # BC02 (20 reads)
+    assert metrics["depth_bins"][-1]["singleton_pct"] == 100.0 # BC08..10 (1 read)
+
+    fig = _plot_barcode_frequency_usability(metrics, "synthetic", plt)
+    out_pdf = tmp_path / "bc_freq.pdf"
+    fig.savefig(out_pdf, bbox_inches="tight")
+    plt.close(fig)
+    assert out_pdf.exists() and out_pdf.stat().st_size > 1000

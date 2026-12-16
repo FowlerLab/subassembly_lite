@@ -22,7 +22,7 @@ Validated on **17.8 million real PacBio reads** across three Fowler Lab Revio MA
 - **Drop-in compatible with existing Fowler Lab & Pacybara workflows:**
   - Accepts `FowlerLab/pacbio-pipeline-nf` / `pacybara_prep` CSV sample sheets + `params.yaml` defaults (`subassembly-lite batch`)
   - Accepts classic Pacybara `pacybara_parameters.txt` files (`subassembly-lite run`)
-  - Writes standard Pacybara gzipped CSV tables (`clusters_transl_softfilter.csv.gz`, `clusters_transl_filtered.csv.gz`, `clusters_transl.csv.gz`, `clusters.csv.gz`), all 8 QC PDFs, `summary.json`, and a self-contained `qc_report.html`
+  - Writes standard Pacybara gzipped CSV tables (`clusters_transl_softfilter.csv.gz`, `clusters_transl_filtered.csv.gz`, `clusters_transl.csv.gz`, `clusters.csv.gz`), diagnostic QC PDFs (including barcode-frequency usability & decile coverage), `summary.json`, and a self-contained `qc_report.html`
 - **Cleaner calls on full-plasmid Revio reads:** Aligns the active `[barcode .. ORF] ± 200 bp` window by default, preventing noisy 1-bp indels in the 5 kb vector backbone from splitting low-pass CCS reads into spurious size-1 collision clusters.
 
 ## Installation
