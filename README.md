@@ -30,7 +30,7 @@ Validated on **17.8 million real PacBio reads** across three Fowler Lab Revio MA
 Install [`uv`](https://docs.astral.sh/uv/getting-started/installation/) if you don't have it, then clone and sync:
 
 ```bash
-git clone https://github.com/fowlerlab1/subassembly_lite.git
+git clone https://github.com/FowlerLab/subassembly_lite.git
 cd subassembly_lite
 uv sync
 ```
