@@ -557,3 +557,41 @@ def test_native_bam_reader_and_end_to_end(tmp_path: Path):
     assert summary["passing_reads"] == 3
     assert summary["soft_filtered"] == 1
     assert (cfg.workspace / "test_reads_clustering" / "clusters_transl_softfilter.csv.gz").exists()
+
+
+def test_probe_multipeak_and_flank_barcode_refinement(tmp_path: Path):
+    """Verify probe selects the protein-matching length peak over a dominant vector fragment
+    and refines exact barcode length/motif via flanking sequences even when the top-Q seed has a 1-bp BC deletion."""
+    from subassembly_lite.probe import probe_fastq
+    from subassembly_lite.translate import _translate_dna
+
+    rng = random.Random(77)
+    amp, orf_s, orf_e, _ = _make_synthetic_amplicon()
+    # Single 16-bp N barcode
+    p1 = amp.find("NNNNNNNNNNNNNNNN")
+    p2 = amp.find("NNNNNNNNNNNNNNNN", p1 + 16)
+    amp = amp[:p2] + "ACGTACGTACGTACGT" + amp[p2 + 16 :]
+    orf_dna = amp[orf_s - 1 : orf_e]
+    target_prot = _translate_dna(orf_dna).rstrip("*")
+
+    fq = tmp_path / "multipeak.fastq.gz"
+    with gzip.open(fq, "wt", encoding="ascii") as fh:
+        # 240 dominant contaminant reads (~900 bp, 67% of library, >300 bp away from 442 bp amplicon) — no target protein
+        for i in range(240):
+            frag = "".join(rng.choice("ACGT") for _ in range(900))
+            fh.write(f"@frag{i}\n{frag}\n+\n{'I' * len(frag)}\n")
+        # 120 true plasmid reads (~396 bp, 33% of library); read 0 has highest Q and a 15-bp barcode deletion
+        for i in range(120):
+            bc_len = 15 if i == 0 else 16
+            bc = "".join(rng.choice("ACGT") for _ in range(bc_len))
+            s = amp[:p1] + bc + amp[p1 + 16 :]
+            q_char = "~" if i == 0 else "I"
+            fh.write(f"@true{i}\n{s}\n+\n{q_char * len(s)}\n")
+
+    rep = probe_fastq(fq, protein_seq=target_prot, sample_reads=120, max_align=100)
+    assert len(rep["length_peaks"]) >= 2
+    assert rep["orf_match"]["identity"] == 1.0
+    assert len(rep["barcodes"]) == 1
+    assert rep["barcodes"][0]["length"] == 16
+    assert rep["barcodes"][0]["motif"] == "NNNNNNNNNNNNNNNN"
+    assert rep["barcodes"][0]["source"] == "flank_refined"

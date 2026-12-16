@@ -61,13 +61,37 @@ def _load_protein_fasta(path: Path) -> str:
     return seq
 
 
+def _extract_distinct_length_peaks(
+    bin_counts: Counter[int],
+    total_scanned: int,
+    max_peaks: int = 5,
+    min_sep_bp: int = 300,
+    min_frac: float = 0.02,
+) -> list[tuple[int, int]]:
+    """Return up to max_peaks distinct (center_bp, near_count) peaks separated by >= min_sep_bp."""
+    # Group counts into 50-bp bins; greedily pick highest remaining peak and mask +-150 bp
+    peaks: list[tuple[int, int]] = []
+    for b, _cnt in bin_counts.most_common():
+        center = b * 50 + 25
+        if any(abs(center - pc) < min_sep_bp for pc, _ in peaks):
+            continue
+        near = sum(v for ob, v in bin_counts.items() if abs((ob * 50 + 25) - center) <= 150)
+        if near < max(10, int(total_scanned * min_frac)) and peaks:
+            continue
+        peaks.append((center, near))
+        if len(peaks) >= max_peaks:
+            break
+    return peaks
+
+
 def _find_modal_reads(
     fastq_path: Path,
     *,
+    protein_seq: str | None = None,
     scan_limit: int = 250_000,
     target_reads: int = 1200,
-) -> tuple[int, int, int, list[tuple[str, str]]]:
-    """Pass 1: length histogram over up to scan_limit reads; Pass 2: strided sample near mode."""
+) -> tuple[int, int, int, list[tuple[str, str]], list[dict[str, object]]]:
+    """Pass 1: length histogram over up to scan_limit reads; Pass 2: select target peak & sample."""
     bin_counts: Counter[int] = Counter()
     total_scanned = 0
     for rlen in iter_read_lengths(fastq_path, max_reads=scan_limit):
@@ -77,22 +101,74 @@ def _find_modal_reads(
     if total_scanned == 0:
         raise ValueError(f"No reads found in {fastq_path}")
 
-    mode_bin, _ = bin_counts.most_common(1)[0]
-    mode_center = mode_bin * 50 + 25
-    near_total = sum(v for b, v in bin_counts.items() if abs((b * 50 + 25) - mode_center) <= 150)
-    stride = max(1, near_total // target_reads)
+    peaks = _extract_distinct_length_peaks(bin_counts, total_scanned)
+    peak_info = [
+        {"center_bp": pc, "reads_in_scan": near, "fraction_of_scan": round(near / total_scanned, 4)}
+        for pc, near in peaks
+    ]
 
-    reads: list[tuple[str, str]] = []
-    seen_near = 0
+    # Collect strided reads for all candidate peaks in ONE streaming pass!
+    # For the primary peak (or all peaks if protein_seq is given so we can pick the matching peak),
+    # sample target_reads from each peak when protein_seq is given (only up to 4 peaks, lightweight).
+    active_peaks = peaks if (protein_seq and len(peaks) > 1) else peaks[:1]
+    strides = [max(1, near // target_reads) for _, near in active_peaks]
+    buckets: list[list[tuple[str, str]]] = [[] for _ in active_peaks]
+    seen_per_peak = [0] * len(active_peaks)
+
     for _rid, s, q in iter_reads(fastq_path, max_reads=total_scanned):
-        if abs(len(s) - mode_center) <= 150:
-            if seen_near % stride == 0:
-                reads.append((s.upper(), q))
-                if len(reads) >= target_reads:
-                    break
-            seen_near += 1
+        slen = len(s)
+        all_full = True
+        for pi, (pc, _near) in enumerate(active_peaks):
+            if len(buckets[pi]) >= target_reads:
+                continue
+            all_full = False
+            if abs(slen - pc) <= 150:
+                if seen_per_peak[pi] % strides[pi] == 0:
+                    buckets[pi].append((s.upper(), q))
+                seen_per_peak[pi] += 1
+        if all_full:
+            break
 
-    return total_scanned, mode_center, near_total, reads
+    # Choose the peak that best matches protein_seq (if given), otherwise largest peak.
+    # Peaks are ordered by descending abundance (`reads_in_scan`). Only let a smaller secondary
+    # peak override a larger peak if it improves protein match substantially (e.g. dominant peak
+    # is an empty vector or restriction fragment lacking the ORF), never by 1-2 AA mismatches
+    # (which can happen between single/double mutants in a mutagenized library).
+    chosen_idx = 0
+    best_seed: tuple[str, str] | None = None
+    if protein_seq:
+        best_score = -1
+        strong_thresh = max(20, int(0.85 * len(protein_seq)))
+        for pi, b_reads in enumerate(buckets):
+            if not b_reads:
+                continue
+            med_l = int(np.median([len(r[0]) for r in b_reads]))
+            cands = sorted(
+                b_reads[:250],
+                key=lambda r: (abs(len(r[0]) - med_l), -float(np.mean(np.frombuffer(r[1].encode("ascii"), dtype=np.uint8)))),
+            )
+            top_score_here = 0
+            best_read_here: tuple[str, str] | None = None
+            for seq, qual in cands[:40]:
+                m = _match_protein_6frame(seq, protein_seq)
+                if m and int(m["matches"]) > top_score_here:  # type: ignore[arg-type]
+                    top_score_here = int(m["matches"])  # type: ignore[arg-type]
+                    best_read_here = (seq, qual)
+                    if top_score_here == len(protein_seq):
+                        break
+            # Replace previous peak only if this peak improves match meaningfully (> 5% of target)
+            # or previous peak did not yet reach a strong match.
+            min_gain = max(5, int(0.05 * len(protein_seq)))
+            if best_score < 0 or (best_score < strong_thresh and top_score_here > best_score) or (top_score_here >= best_score + min_gain):
+                best_score = top_score_here
+                chosen_idx = pi
+                best_seed = best_read_here
+            if best_score >= strong_thresh:
+                # Abundant peak already contains full-length target protein; don't let a rare tail override it
+                break
+
+    mode_center, near_total = active_peaks[chosen_idx]
+    return total_scanned, mode_center, near_total, buckets[chosen_idx], peak_info, best_seed
 
 
 def _pileup(ref: str, reads: list[tuple[str, str]], max_align: int = 800):
@@ -342,6 +418,84 @@ def _find_top_orfs(consensus: str, min_aa: int = 120, top_k: int = 6) -> list[di
     return found[:top_k]
 
 
+def _refine_barcodes_via_flanks(
+    consensus_fwd: str,
+    bc_fwd: list[dict[str, object]],
+    reads: list[tuple[str, str]],
+    base_freq_cutoff: float = 0.04,
+) -> list[dict[str, object]]:
+    """Refine each barcode's exact modal length and unbiased IUPAC motif directly from constant flanks.
+
+    Eliminates seed-read barcode indel errors (e.g. a 15-bp barcode in a single seed read when the
+    true barcode is 16 bp) and eliminates aligner match bias toward the seed barcode's bases.
+    """
+    flank_len = 12
+    refined: list[dict[str, object]] = []
+    for b in bc_fwd:
+        s0 = int(b["start_0"])  # type: ignore[arg-type]
+        e0 = int(b["end_0_excl"])  # type: ignore[arg-type]
+        if s0 < flank_len or e0 + flank_len > len(consensus_fwd):
+            refined.append(b)
+            continue
+        lf = consensus_fwd[s0 - flank_len : s0]
+        rf = consensus_fwd[e0 : e0 + flank_len]
+        lf_rc = mp.revcomp(rf)
+        rf_rc = mp.revcomp(lf)
+
+        extracted: list[str] = []
+        for seq, _ in reads:
+            i = seq.find(lf)
+            if i != -1:
+                j = seq.find(rf, i + flank_len, i + flank_len + 45)
+                if j != -1:
+                    extracted.append(seq[i + flank_len : j])
+                    continue
+            i = seq.find(lf_rc)
+            if i != -1:
+                j = seq.find(rf_rc, i + flank_len, i + flank_len + 45)
+                if j != -1:
+                    extracted.append(mp.revcomp(seq[i + flank_len : j]))
+
+        if len(extracted) < 20:
+            refined.append(b)
+            continue
+
+        len_counts = Counter(len(x) for x in extracted if 6 <= len(x) <= 40)
+        if not len_counts:
+            refined.append(b)
+            continue
+        modal_len, _ = len_counts.most_common(1)[0]
+        good = [x for x in extracted if len(x) == modal_len]
+        mat = np.zeros((modal_len, 4), dtype=np.float64)
+        for x in good:
+            for k, ch in enumerate(x):
+                bi = _BASE_IDX.get(ch)
+                if bi is not None:
+                    mat[k, bi] += 1.0
+        motif_chars: list[str] = []
+        hs: list[float] = []
+        for k in range(modal_len):
+            tot = mat[k].sum()
+            if tot > 0:
+                p = mat[k] / tot
+                nz = p[p > 0]
+                hs.append(float(-np.sum(nz * np.log2(nz))))
+                present = frozenset(_IDX_BASE[bi] for bi in range(4) if p[bi] >= base_freq_cutoff)
+                motif_chars.append(_IUPAC_FROM_SET.get(present, "N"))
+            else:
+                motif_chars.append("N")
+        refined.append(
+            {
+                **b,
+                "length": modal_len,
+                "motif": "".join(motif_chars),
+                "mean_entropy": round(float(np.mean(hs)), 3) if hs else b["mean_entropy"],
+                "source": "flank_refined",
+            }
+        )
+    return refined
+
+
 def _build_amplicon_with_motifs(consensus_fwd: str, bc_fwd: list[dict[str, object]]) -> tuple[str, list[dict[str, object]]]:
     """Substitute each detected barcode block into consensus_fwd with its inferred IUPAC motif."""
     out_parts: list[str] = []
@@ -446,19 +600,22 @@ def probe_fastq(
             raise ValueError("Specify at most one of protein_seq or protein_fasta")
         protein_seq = _load_protein_fasta(Path(protein_fasta))
 
-    scanned, mode_len, near_cnt, reads = _find_modal_reads(
-        fq, scan_limit=scan_reads, target_reads=sample_reads
+    scanned, mode_len, near_cnt, reads, length_peaks, best_seed = _find_modal_reads(
+        fq, protein_seq=protein_seq, scan_limit=scan_reads, target_reads=sample_reads
     )
     if not reads:
         raise ValueError(f"Could not sample modal-length reads from {fq}")
 
-    lens = [len(s) for s, _ in reads]
-    med_len = int(np.median(lens))
-    cands = [r for r in reads if abs(len(r[0]) - med_len) <= 5] or reads
-    seed_seq, _ = max(
-        cands[:200],
-        key=lambda r: float(np.mean(np.frombuffer(r[1].encode("ascii"), dtype=np.uint8))),
-    )
+    if best_seed is not None:
+        seed_seq = best_seed[0]
+    else:
+        lens = [len(s) for s, _ in reads]
+        med_len = int(np.median(lens))
+        cands = [r for r in reads if abs(len(r[0]) - med_len) <= 5] or reads
+        seed_seq, _ = max(
+            cands[:200],
+            key=lambda r: float(np.mean(np.frombuffer(r[1].encode("ascii"), dtype=np.uint8))),
+        )
 
     # Pass 1: polish seed sequence into clean WT consensus
     counts1, ins1, _ins_lens1, n_aln1 = _pileup(seed_seq, reads, max_align=min(600, max_align))
@@ -507,6 +664,9 @@ def probe_fastq(
         consensus_fwd = consensus
         counts_fwd = counts2
         bc_fwd = sorted(bc_blocks, key=lambda x: int(x["start_0"]))  # type: ignore[arg-type]
+
+    # Refine exact barcode length and unbiased IUPAC motif directly from constant flanking sequences
+    bc_fwd = _refine_barcodes_via_flanks(consensus_fwd, bc_fwd, reads)
 
     # Insert barcode motif(s) into consensus_fwd and compute final 1-based coordinates
     amplicon_with_bc, final_bcs = _build_amplicon_with_motifs(consensus_fwd, bc_fwd)
@@ -631,6 +791,7 @@ def probe_fastq(
         "scanned_reads": scanned,
         "modal_read_len": mode_len,
         "near_mode_reads_in_scan": near_cnt,
+        "length_peaks": length_peaks,
         "aligned_reads": n_aln2,
         "amplicon_len": len(amplicon_with_bc),
         "barcodes": final_bcs,
