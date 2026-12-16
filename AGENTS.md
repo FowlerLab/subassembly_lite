@@ -16,8 +16,9 @@ subassembly_lite/
 ├── pyproject.toml                       # Package metadata, deps, CLI entrypoint (subassembly-lite)
 ├── uv.lock                              # Locked cross-platform dependency graph
 ├── src/subassembly_lite/
-│   ├── cli.py                           # Click CLI: `run`, `batch`, `inspect`
+│   ├── cli.py                           # Click CLI: `run`, `batch`, `inspect`, `probe`
 │   ├── config.py                        # Parses `parameters.txt` & FowlerLab CSV sample sheets
+│   ├── probe.py                         # Offline FASTQ probe (consensus, barcodes, 6-frame ORF, tile, Q-scale)
 │   ├── align_extract.py                 # Active-window anchor fast-path + mappy fallback + Q calibration
 │   ├── barcode_graph.py                 # Exact all-vs-all Levenshtein graph (pigeonhole + rapidfuzz)
 │   ├── cluster.py                       # O(N) Union-Find joint BC+genotype clustering + star consensus
@@ -45,6 +46,12 @@ uv sync --extra dev
 # Run test suite (fast, ~2 seconds)
 MPLCONFIGDIR=/tmp/mpl_cache uv run pytest -v
 
+# De novo probe a FASTQ (no plasmid map required!) and draft a reproducible parameters.txt
+uv run subassembly-lite probe reads.fastq.gz \
+  --protein-seq "MAELRP..." \
+  --title MyGene_abu \
+  --write-params mygene_parameters.txt
+
 # Inspect Q-score distribution on a FASTQ before committing to a full run
 uv run subassembly-lite inspect params.txt --fastq reads.fastq.gz
 
@@ -64,9 +71,34 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite batch sample_sheet.csv \
 
 *(Note: Setting `MPLCONFIGDIR=/tmp/mpl_cache` avoids Matplotlib font-cache permission warnings inside sandboxed agent environments.)*
 
-## 4. Workflow for Helping a User Run a New Library
+## 4. Workflow A: Auto-Discover Config from Raw FASTQ (No Plasmid Map Needed)
 
-When a user asks you to subassemble a PacBio FASTQ library, follow this checklist:
+When a user has a raw PacBio HiFi/Revio `.fastq.gz` and a **gene name** (no `parameters.txt`, SnapGene map, or sample sheet yet), use this workflow to produce a **reproducible, human-auditable `pacybara_parameters.txt`** artifact without modifying the core pipeline:
+
+1. **Retrieve the canonical protein sequence** for the user's gene & organism (e.g., via UniProt reviewed Swiss-Prot entry, Ensembl, or a user-supplied FASTA). If multiple splice isoforms exist, start with the canonical isoform and verify identity against the reads in Step 2.
+2. **Run the offline read-only probe** (~10–25 seconds on a full Revio FASTQ):
+   ```bash
+   uv run subassembly-lite probe reads.fastq.gz \
+     --protein-seq "<CANONICAL_AA_SEQ>" \
+     --title <LIBRARY_TITLE> \
+     --workspace <OUTPUT_DIR> \
+     --write-params <OUTPUT_PARAMS_TXT>
+   ```
+   *(If the gene name is unknown, omit `--protein-seq` first; `probe` still reconstructs the consensus, finds barcodes, and prints `top_6frame_orfs` so you can identify the gene.)*
+3. **Review the JSON output carefully before running the pipeline:**
+   - **Protein identity (`orf_match.identity`):** Expect `1.0` (100%). If `< 1.0`, inspect `mismatches_sample` and `overlap_len` vs. `target_len` — this reveals a different splice isoform, truncated domain construct, or engineered WT background mutation! Resolve or confirm with the user before proceeding.
+   - **N-/C-terminal fusions (`aa_before`, `aa_after`, `has_stop_after`):** `probe` aligns strictly to the target protein and strips linkers/tags (e.g., HaloTag, MS2, 3×FLAG, `GSGGS` linkers). It automatically adds `+3 bp` to `ORFEND` if a stop codon immediately follows (`has_stop_after: true`) and excludes it for C-terminal fusions (`has_stop_after: false`). Confirm with the user if they want the fusion tag excluded (standard).
+   - **Barcodes (`barcodes`):** Verify count (1 = `uptag`, 2 = `virtual`), length, entropy (`~1.7–2.0` for `N`, `~0.95–1.0` for `S`/`W`), and inferred IUPAC motif (`NNNN...` vs. `SWSW...`).
+   - **Full-gene ORF vs. mutagenized tile (`mutagenized_tile`):** `probe` reports the exact AA range with elevated mutation rate (e.g., `AA 1–299` on an N-terminal tile vs. `AA 1–484` full-ORF). Confirm whether the user wants `ORFSTART..ORFEND` kept at the full gene ORF (recommended, matches Simon et al. IGVF maps) or restricted to the tile.
+   - **Q-score scale:** Confirm `median_read_q` (~40 Revio → `32/27`; ~93 Sequel II CCS → `70/40`).
+4. **Smoke-test the generated `parameters.txt` (10k reads) before running the full library:**
+   - Run `subassembly-lite run <OUTPUT_PARAMS_TXT> --max-reads 10000 --skip-qc`.
+   - Note: if the FASTQ is sorted with gDNA/unmapped reads at the very start (as seen in some Revio demux outputs), check `probe`'s `near_mode_reads_in_scan / scanned_reads` ratio rather than assuming the first 10k reads reflect the whole file.
+5. **Commit or hand over `<OUTPUT_PARAMS_TXT>`** so anyone in the lab can reproduce the run directly with `subassembly-lite run <OUTPUT_PARAMS_TXT>` — with or without an AI assistant.
+
+## 5. Workflow B: Helping a User Run an Existing Config or Sample Sheet
+
+When a user already has a `parameters.txt` or `pacybara_prep` CSV sample sheet, follow this checklist:
 
 1. **Gather & validate the construct sequence:**
    - You need: (a) the FASTQ (`.fastq.gz`), (b) the full linearized amplicon/plasmid sequence containing the literal barcode motif (e.g., `NNNNNNNNNNNNNNNN` or `SWSWSW...`), and (c) the coding sequence coordinates (`ORFSTART`..`ORFEND`, 1-based inclusive, length divisible by 3) — OR a `pacybara_prep` CSV with `fiveprime`, `target`, `threeprime`.
@@ -87,7 +119,7 @@ When a user asks you to subassemble a PacBio FASTQ library, follow this checklis
      - Strict collision-free map: `clusters_transl_filtered.csv.gz`
      - Interactive HTML QC summary: `qc/qc_report.html`
 
-## 5. Critical Invariants & Gotchas (Read Before Editing Code)
+## 6. Critical Invariants & Gotchas (Read Before Editing Code)
 
 - **Do NOT "re-introduce" original Pacybara's deletion bug:** Original Pacybara (`yogiseq::varcallCandidates` + `pacybara_extractBCORF.R` line 349) has a verified bug that shifts every multi-base deletion of length $L \ge 2$ downstream by $+(L-1)$ bases. `subassembly_lite` calls true 1-based deletion coordinates directly from the alignment. If a benchmark comparison against an old Pacybara CSV shows ~12% raw mismatch exclusively on multi-base deletions, check `+(L-1)` shift before assuming `subassembly_lite` is wrong.
 - **Active window (`[BC..ORF] ± 200 bp`) is intentional:** By default, `align_extract.py` aligns only `[min(BC, ORF) - 200 .. max(BC, ORF) + 200]`. This gives a 3–5× speedup on 8–12 kb plasmids AND prevents noisy backbone indels on low-pass CCS reads from dropping full-amplicon Jaccard below `0.2` and creating fake collision clusters. Users who explicitly want off-target backbone variants can pass `--full-amplicon`.
@@ -96,7 +128,7 @@ When a user asks you to subassemble a PacBio FASTQ library, follow this checklis
 - **Lazy Matplotlib import (`qc.py`):** Keep `matplotlib` imported inside `generate_qc_outputs()` (not at module top-level) so CLI startup, `inspect`, and `--skip-qc` runs stay fast and never touch Matplotlib caches unnecessarily.
 - **Deterministic tests:** Any bug fix in `align_extract.py`, `barcode_graph.py`, `cluster.py`, or `translate.py` MUST include a focused unit test in `tests/test_subassembly_lite.py` and pass `uv run pytest -v`.
 
-## 6. Key Output Files
+## 7. Key Output Files
 
 Inside `<workspace>/<fastq_stem>_clustering/`:
 - `clusters_transl_softfilter.csv.gz` — **Primary barcode-to-variant map** (`size >= 2`, clean clusters + dominant collision clusters with `> 66.6%` of barcode reads).

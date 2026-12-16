@@ -23,6 +23,7 @@ Validated on **17.8 million real PacBio reads** across three Fowler Lab Revio MA
   - Accepts `FowlerLab/pacbio-pipeline-nf` / `pacybara_prep` CSV sample sheets + `params.yaml` defaults (`subassembly-lite batch`)
   - Accepts classic Pacybara `pacybara_parameters.txt` files (`subassembly-lite run`)
   - Writes standard Pacybara gzipped CSV tables (`clusters_transl_softfilter.csv.gz`, `clusters_transl_filtered.csv.gz`, `clusters_transl.csv.gz`, `clusters.csv.gz`), diagnostic QC PDFs (including barcode-frequency usability & decile coverage), `summary.json`, and a self-contained `qc_report.html`
+- **No plasmid map? Auto-discover your config in ~15 seconds (`subassembly-lite probe` + `AGENTS.md`):** Reconstructs the wild-type plasmid consensus, detects single- or dual-tag barcode motifs (`NNNN...` or `SWSW...`), pins exact `+`-strand `ORFSTART..ORFEND` boundaries (stripping N-/C-terminal fusion tags like HaloTag/MS2/FLAG), identifies the mutagenized tile, and writes a reproducible `pacybara_parameters.txt` — works standalone or driven by an AI agent (Claude Code, Antigravity, Codex, Cursor) from just a FASTQ + gene name.
 - **Cleaner calls on full-plasmid Revio reads:** Aligns the active `[barcode .. ORF] ± 200 bp` window by default, preventing noisy 1-bp indels in the 5 kb vector backbone from splitting low-pass CCS reads into spurious size-1 collision clusters.
 
 ## Installation
@@ -69,7 +70,20 @@ uv run subassembly-lite run pacybara_parameters.txt \
   --cpus 8
 ```
 
-### 3. Inspect read Q-scores before running
+### 3. Auto-discover a config from a raw FASTQ (no plasmid map required!)
+
+Only have a `.fastq.gz` and your target gene's amino acid sequence (or FASTA)? `subassembly-lite probe` reconstructs the consensus amplicon, detects the barcode motif(s) and Q-score scale, aligns your protein across all 6 frames (automatically stripping N-/C-terminal fusions and setting `+`-strand `ORFSTART..ORFEND`), detects the mutagenized region, and writes a shareable `pacybara_parameters.txt`:
+
+```bash
+uv run subassembly-lite probe my_reads.fastq.gz \
+  --protein-fasta target_protein.fa \
+  --title my_library \
+  --write-params my_library_parameters.txt
+```
+
+> **Tip for AI-assistant users (Claude Code, Antigravity, Codex, Cursor):** Just point your agent at this repo with your `.fastq.gz` path and gene name (e.g., *"Use `AGENTS.md` to probe `reads.fastq.gz` for human `SUFU`, review the detected construct with me, and run `subassembly-lite`"*). The agent fetches the canonical protein sequence, runs `probe`, checks for fusions/isoforms/tiles with you, writes a reproducible `parameters.txt`, smoke-tests it, and runs the pipeline.
+
+### 4. Inspect read Q-scores before running
 
 PacBio Sequel II CCS (Q up to 93) and Revio / DeepConsensus (Q capped at 40) use different Phred scales. Check yours in ~2 seconds:
 

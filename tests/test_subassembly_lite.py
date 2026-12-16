@@ -392,3 +392,74 @@ def test_barcode_frequency_usability_metrics_and_plot(tmp_path: Path):
     fig.savefig(out_pdf, bbox_inches="tight")
     plt.close(fig)
     assert out_pdf.exists() and out_pdf.stat().st_size > 1000
+
+
+def test_probe_fastq_discovers_barcodes_orf_and_writes_runnable_params(tmp_path: Path):
+    """Blind probe recovers dual S/W barcodes, + strand ORF, and writes a valid parameters.txt."""
+    import random
+    import mappy as mp
+    from subassembly_lite.config import parse_parameter_file
+    from subassembly_lite.probe import probe_fastq
+    from subassembly_lite.translate import _translate_dna
+
+    rng = random.Random(123)
+    # Build synthetic construct with dual 16-bp SWSW... barcodes and 30-codon ORF + stop codon
+    amp, orf_s, orf_e, _ = _make_synthetic_amplicon()
+    motif = "SWSWSWSWSWSWSWSW"
+    amp = amp.replace("NNNNNNNNNNNNNNNN", motif)
+    orf_dna = amp[orf_s - 1 : orf_e]
+    target_prot = _translate_dna(orf_dna).rstrip("*")
+
+    p1 = amp.find(motif)
+    p2 = amp.find(motif, p1 + len(motif))
+    assert p1 > 0 and p2 > p1
+
+    def _rand_sw() -> str:
+        return "".join(rng.choice("GC") if c == "S" else rng.choice("AT") for c in motif)
+
+    fq = tmp_path / "blind_dual.fastq.gz"
+    with gzip.open(fq, "wt", encoding="ascii") as fh:
+        # Write 120 reads (half reverse-complemented!) + 10 random gDNA contaminant reads
+        for i in range(120):
+            s = list(amp[:p1] + _rand_sw() + amp[p1 + len(motif) : p2] + _rand_sw() + amp[p2 + len(motif) :])
+            # Inject 1 random substitution in codons 3..20 on 40% of reads
+            if i % 5 < 2:
+                pos = (orf_s - 1) + rng.randint(6, 60)
+                s[pos] = rng.choice([b for b in "ACGT" if b != s[pos]])
+            read = "".join(s)
+            if i % 2 == 1:
+                read = mp.revcomp(read)
+            q = "I" * len(read)  # Q40 (Revio scale)
+            fh.write(f"@r{i}\n{read}\n+\n{q}\n")
+        for j in range(10):
+            junk = "".join(rng.choice("ACGT") for _ in range(300))
+            fh.write(f"@junk{j}\n{junk}\n+\n{'I' * len(junk)}\n")
+
+    params_out = tmp_path / "auto_params.txt"
+    report = probe_fastq(
+        fq,
+        protein_seq=target_prot,
+        sample_reads=120,
+        max_align=100,
+        write_parameters=params_out,
+        title="blind_dual_test",
+        workspace=tmp_path / "ws",
+    )
+
+    assert len(report["barcodes"]) == 2
+    assert report["barcodes"][0]["motif"] == motif
+    assert report["barcodes"][1]["motif"] == motif
+    assert report["recommended_cluster_mode"] == "virtual"
+    assert report["orf_match"]["identity"] == 1.0
+    assert report["orf_match"]["orf_start_1based"] == orf_s
+    assert report["orf_match"]["orf_end_1based"] == orf_e
+    assert report["recommended_minbcq"] == 32
+    assert report["recommended_minqual"] == 27
+    assert params_out.exists()
+
+    # Verify the generated parameters.txt parses cleanly and matches exact ORF DNA
+    cfg = parse_parameter_file(params_out)
+    assert cfg.barcode == motif
+    assert cfg.orf_seq == orf_dna
+    assert len(cfg.barcode_positions_1based) == 2
+    assert cfg.cluster_mode == "virtual"

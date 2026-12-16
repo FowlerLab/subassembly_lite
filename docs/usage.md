@@ -141,6 +141,32 @@ uv run subassembly-lite batch sample_sheet.csv \
 | `--resume` | Skip any library that already has `clusters_transl_softfilter.csv.gz`. |
 | `--omit-read-ids` | Omit read IDs from output CSVs to save RAM/disk. |
 
+### `subassembly-lite probe`
+
+De novo read-only discovery of the plasmid consensus, barcode motif(s), `+`-strand ORF coordinates, mutagenized tile, and Q-score scale directly from a raw PacBio HiFi/Revio FASTQ — **no SnapGene map or pre-existing config required**. Outputs a clean JSON report and can optionally draft a ready-to-review `pacybara_parameters.txt` artifact.
+
+```bash
+uv run subassembly-lite probe reads.fastq.gz \
+  --protein-fasta target_protein.fa \
+  --title MyGene_abu \
+  --workspace results/MyGene_abu \
+  --write-params mygene_parameters.txt
+```
+
+| Option | Description |
+| :--- | :--- |
+| `--protein-seq TEXT` | Canonical target protein amino acid sequence (mutually exclusive with `--protein-fasta`). |
+| `--protein-fasta PATH` | FASTA file containing the canonical target protein sequence. |
+| `--write-consensus PATH` | Write the polished `+`-strand consensus amplicon (with inferred barcode motifs inserted) to FASTA. |
+| `--write-params PATH` | Write a draft `pacybara_parameters.txt` with provenance comments (requires `--protein-seq` or `--protein-fasta`). |
+| `--title TEXT` | Library title used in written FASTA / parameters file. |
+| `--workspace PATH` | Output workspace directory embedded in written parameters file. |
+| `--cluster-mode [uptag\|downtag\|virtual]` | Override inferred `CLUSTERMODE` (`uptag` for 1 barcode, `virtual` for 2 barcodes). |
+| `--scan-reads INT` | Max reads scanned for the modal read-length histogram (default `250000`, handles sorted gDNA chunks). |
+| `--sample-reads INT` | Modal-length reads sampled for 2-pass consensus pileup (default `1200`). |
+
+> **AI-Assisted Workflow:** If you only have a FASTQ and a gene symbol (e.g., `SUFU`, `ARAF`, `KSR1`), see **[AGENTS.md](../AGENTS.md#4-workflow-a-auto-discover-config-from-raw-fastq-no-plasmid-map-needed)** — any coding agent (Antigravity, Claude Code, Codex, Cursor) can look up the canonical protein sequence, run `subassembly-lite probe`, review fusions/isoforms/tiles with you, and generate a reproducible `pacybara_parameters.txt` that anyone in the lab can re-run without AI.
+
 ### `subassembly-lite inspect`
 
 Sample reads (default 5,000) to inspect the FASTQ Phred Q-score scale and get recommended `MINBCQ` / `MINQUAL` thresholds:

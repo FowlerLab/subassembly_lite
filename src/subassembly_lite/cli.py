@@ -12,6 +12,7 @@ from subassembly_lite import __version__
 from subassembly_lite.align_extract import calibrate_quality_thresholds
 from subassembly_lite.config import parse_parameter_file, parse_sample_sheet
 from subassembly_lite.pipeline import run_library
+from subassembly_lite.probe import probe_fastq
 
 
 @click.group()
@@ -140,6 +141,50 @@ def inspect_cmd(parameter_file: Path, fastq: Path | None, sample_reads: int) -> 
         "recommended_min_qual": rec_qual,
         "percentiles": pcts,
     }
+    click.echo(json.dumps(report, indent=2))
+
+
+@main.command("probe")
+@click.argument("fastq", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--protein-seq", type=str, default=None, help="Canonical target protein amino acid sequence.")
+@click.option("--protein-fasta", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
+              help="FASTA file containing canonical target protein amino acid sequence.")
+@click.option("--write-consensus", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Write polished consensus amplicon (with barcode motifs) to FASTA.")
+@click.option("--write-params", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="Write a draft pacybara_parameters.txt (requires --protein-seq or --protein-fasta).")
+@click.option("--title", type=str, default=None, help="Library title for written FASTA / parameters file.")
+@click.option("--workspace", type=click.Path(file_okay=False, path_type=Path), default=None,
+              help="Workspace directory to embed in written parameters file.")
+@click.option("--cluster-mode", type=click.Choice(["uptag", "downtag", "virtual"]), default=None,
+              help="Override inferred CLUSTERMODE when writing parameters.")
+@click.option("--scan-reads", type=int, default=250_000, help="Max reads to scan for length-mode histogram.")
+@click.option("--sample-reads", type=int, default=1200, help="Modal-length reads to sample for consensus pileup.")
+def probe_cmd(
+    fastq: Path,
+    protein_seq: str | None,
+    protein_fasta: Path | None,
+    write_consensus: Path | None,
+    write_params: Path | None,
+    title: str | None,
+    workspace: Path | None,
+    cluster_mode: str | None,
+    scan_reads: int,
+    sample_reads: int,
+) -> None:
+    """De novo probe a FASTQ to discover amplicon consensus, barcode(s), ORF coordinates, and Q scale."""
+    report = probe_fastq(
+        fastq,
+        protein_seq=protein_seq,
+        protein_fasta=protein_fasta,
+        scan_reads=scan_reads,
+        sample_reads=sample_reads,
+        write_consensus=write_consensus,
+        write_parameters=write_params,
+        title=title,
+        workspace=workspace,
+        cluster_mode=cluster_mode,
+    )
     click.echo(json.dumps(report, indent=2))
 
 
