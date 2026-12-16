@@ -1,0 +1,147 @@
+"""Command-line interface for subassembly-lite."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import click
+
+from subassembly_lite import __version__
+from subassembly_lite.align_extract import calibrate_quality_thresholds
+from subassembly_lite.config import parse_parameter_file, parse_sample_sheet
+from subassembly_lite.pipeline import run_library
+
+
+@click.group()
+@click.version_option(__version__, prog_name="subassembly-lite")
+def main() -> None:
+    """Fast, cross-platform, automated Pacybara long-read barcode clustering pipeline."""
+
+
+@main.command("run")
+@click.argument("parameter_file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--fastq", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
+              help="Override INFASTQ from the parameter file.")
+@click.option("--workspace", type=click.Path(file_okay=False, path_type=Path), default=None,
+              help="Override WORKSPACE output directory.")
+@click.option("--cluster-mode", type=click.Choice(["uptag", "downtag", "virtual"]), default=None,
+              help="Override CLUSTERMODE.")
+@click.option("-c", "--cpus", type=int, default=None, help="Number of worker processes (default: CPU count - 1).")
+@click.option("--auto-qual", is_flag=True, help="Auto-calibrate MINBCQ and MINQUAL from read Q-score distribution.")
+@click.option("--max-reads", type=int, default=None, help="Process only the first N reads (for quick tests).")
+@click.option("--omit-read-ids", is_flag=True, help="Omit read IDs from output CSVs to reduce RAM/disk on 10M+ Revio runs.")
+@click.option("--full-amplicon", is_flag=True, help="Align full plasmid/amplicon instead of active [barcode..ORF] window.")
+@click.option("--keep-extract", is_flag=True, help="Also write genoExtract.csv.gz intermediate file.")
+@click.option("--skip-qc", is_flag=True, help="Skip generating QC PDFs and HTML report.")
+def run_cmd(
+    parameter_file: Path,
+    fastq: Path | None,
+    workspace: Path | None,
+    cluster_mode: str | None,
+    cpus: int | None,
+    auto_qual: bool,
+    max_reads: int | None,
+    omit_read_ids: bool,
+    full_amplicon: bool,
+    keep_extract: bool,
+    skip_qc: bool,
+) -> None:
+    """Run subassembly-lite on a single classic Pacybara parameter sheet."""
+    import dataclasses
+    cfg = parse_parameter_file(
+        parameter_file,
+        fastq_override=fastq,
+        workspace_override=workspace,
+        cluster_mode_override=cluster_mode,
+        auto_qual=auto_qual,
+    )
+    if full_amplicon:
+        cfg = dataclasses.replace(cfg, full_amplicon=True)
+    run_library(
+        cfg,
+        workers=cpus,
+        max_reads=max_reads,
+        store_read_ids=not omit_read_ids,
+        keep_extract_files=keep_extract,
+        skip_qc=skip_qc,
+    )
+
+
+@main.command("batch")
+@click.argument("sample_sheet", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("-o", "--output-dir", required=True, type=click.Path(file_okay=False, path_type=Path),
+              help="Root output directory (one subfolder per library TITLE).")
+@click.option("-d", "--data-dir", type=click.Path(exists=True, file_okay=False, path_type=Path), default=None,
+              help="Base directory for relative FASTQ paths in the sample sheet.")
+@click.option("--defaults", "defaults_yaml", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
+              help="YAML file of default Pacybara parameters (compatible with pacbio-pipeline-nf params.yaml).")
+@click.option("--run-date", type=str, default=None, help="YYYYMMDD prefix for output titles (default: today).")
+@click.option("-c", "--cpus", type=int, default=None, help="Number of worker processes per library.")
+@click.option("--auto-qual", is_flag=True, help="Auto-calibrate MINBCQ/MINQUAL per library from read Q-scores.")
+@click.option("--resume", is_flag=True, help="Skip libraries that already have clusters_transl_softfilter.csv.gz.")
+@click.option("--omit-read-ids", is_flag=True, help="Omit read IDs from output CSVs to save RAM/disk.")
+def batch_cmd(
+    sample_sheet: Path,
+    output_dir: Path,
+    data_dir: Path | None,
+    defaults_yaml: Path | None,
+    run_date: str | None,
+    cpus: int | None,
+    auto_qual: bool,
+    resume: bool,
+    omit_read_ids: bool,
+) -> None:
+    """Run subassembly-lite across all libraries in a FowlerLab/pacybara_prep CSV sample sheet."""
+    configs = parse_sample_sheet(
+        sample_sheet,
+        output_dir=output_dir,
+        data_dir=data_dir,
+        defaults_yaml=defaults_yaml,
+        run_date=run_date,
+        auto_qual=auto_qual,
+    )
+    click.echo(f"Validated sample sheet: {len(configs)} libraries queued.")
+    failed: list[tuple[str, str]] = []
+    for idx, cfg in enumerate(configs, start=1):
+        done_marker = cfg.workspace / f"{cfg.out_prefix}_clustering" / "clusters_transl_softfilter.csv.gz"
+        if resume and done_marker.exists():
+            click.echo(f"[{idx}/{len(configs)}] Skipping {cfg.title} (already completed).")
+            continue
+        click.echo(f"\n[{idx}/{len(configs)}] Starting {cfg.title}...")
+        try:
+            run_library(cfg, workers=cpus, store_read_ids=not omit_read_ids)
+        except Exception as exc:
+            click.echo(f"WARNING: Library {cfg.title} failed: {exc}", err=True)
+            failed.append((cfg.title, str(exc)))
+
+    if failed:
+        click.echo(f"\nBatch finished with {len(failed)} failure(s):", err=True)
+        for title, err in failed:
+            click.echo(f"  - {title}: {err}", err=True)
+        sys.exit(1)
+    click.echo(f"\nAll {len(configs)} libraries completed successfully!")
+
+
+@main.command("inspect")
+@click.argument("parameter_file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--fastq", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None)
+@click.option("--sample-reads", type=int, default=5000, help="Number of reads to sample.")
+def inspect_cmd(parameter_file: Path, fastq: Path | None, sample_reads: int) -> None:
+    """Inspect Q-score distributions on a sample of reads to recommend MINBCQ / MINQUAL."""
+    cfg = parse_parameter_file(parameter_file, fastq_override=fastq, auto_qual=True)
+    med_q, rec_bcq, rec_qual, pcts = calibrate_quality_thresholds(cfg, sample_reads=sample_reads)
+    report = {
+        "title": cfg.title,
+        "sampled_reads": sample_reads,
+        "median_barcode_base_q": med_q,
+        "recommended_min_bcq": rec_bcq,
+        "recommended_min_qual": rec_qual,
+        "percentiles": pcts,
+    }
+    click.echo(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

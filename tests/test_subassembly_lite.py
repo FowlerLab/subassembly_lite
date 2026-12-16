@@ -1,0 +1,301 @@
+"""Unit and end-to-end verification tests for subassembly-lite."""
+
+from __future__ import annotations
+
+import gzip
+import random
+from pathlib import Path
+
+import mappy as mp
+import pytest
+from rapidfuzz.distance import Levenshtein
+
+from subassembly_lite.align_extract import _extract_single_hit
+from subassembly_lite.barcode_graph import find_barcode_neighbors
+from subassembly_lite.config import RunConfig, parse_sample_sheet
+from subassembly_lite.pipeline import run_library
+from subassembly_lite.translate import _translate_dna, translate_genotype
+
+
+def _make_synthetic_amplicon() -> tuple[str, int, int, str]:
+    rng = random.Random(42)
+    flank5 = "".join(rng.choice("ACGT") for _ in range(120))
+    bc = "NNNNNNNNNNNNNNNN"
+    linker5 = "".join(rng.choice("ACGT") for _ in range(40))
+    codons = ["ATG"] + [rng.choice(["GCT", "GAA", "CTG", "AAG", "CCA", "TTC", "GGT"]) for _ in range(28)] + ["TAA"]
+    orf = "".join(codons)
+    linker3 = "".join(rng.choice("ACGT") for _ in range(40))
+    flank3 = "".join(rng.choice("ACGT") for _ in range(120))
+    amplicon = flank5 + bc + linker5 + orf + linker3 + bc + flank3
+    orf_start = len(flank5) + len(bc) + len(linker5) + 1
+    orf_end = orf_start + len(orf) - 1
+    return amplicon, orf_start, orf_end, bc
+
+
+def test_config_coordinates_and_excision():
+    amp, orf_s, orf_e, bc = _make_synthetic_amplicon()
+    cfg = RunConfig(
+        title="test",
+        infastq=Path("dummy.fastq.gz"),
+        workspace=Path("out"),
+        amplicon_name="synth",
+        amplicon_seq=amp,
+        barcode=bc,
+        orf_start=orf_s,
+        orf_end=orf_e,
+        cluster_mode="virtual",
+    )
+    assert cfg.barcode_positions_1based == (121, 121 + 16 + 40 + 90 + 40)
+    assert cfg.orf_seq.startswith("ATG")
+    assert cfg.orf_seq.endswith("TAA")
+    assert cfg.ref_nobc[cfg.orf_start_nobc_0based : cfg.orf_end_nobc_0based_excl] == cfg.orf_seq
+
+
+def test_extract_forward_and_revcomp_and_mutations():
+    amp, orf_s, orf_e, bc = _make_synthetic_amplicon()
+    cfg = RunConfig(
+        title="test",
+        infastq=Path("dummy.fastq.gz"),
+        workspace=Path("out"),
+        amplicon_name="synth",
+        amplicon_seq=amp,
+        barcode=bc,
+        orf_start=orf_s,
+        orf_end=orf_e,
+        cluster_mode="virtual",
+    )
+    ref = cfg.ref_nobc
+    p1, p2 = cfg.barcode_positions_nobc_0based
+    bc1 = "ACGTACGTACGTACGT"
+    bc2 = "TGCATGCATGCATGCA"
+
+    orf_pos0 = cfg.orf_start_nobc_0based
+    orig_base = ref[orf_pos0 + 3]
+    alt_base = "C" if orig_base != "C" else "G"
+    mut_ref = ref[: orf_pos0 + 3] + alt_base + ref[orf_pos0 + 4 :]
+    read_fwd = mut_ref[:p1] + bc1 + mut_ref[p1:p2] + bc2 + mut_ref[p2:]
+    qual_fwd = "I" * len(read_fwd)
+
+    aligner = mp.Aligner(seq=ref, preset="map-hifi", best_n=1)
+
+    hit_f = next(aligner.map(read_fwd, cs=True))
+    assert hit_f.strand == 1
+    bcs_f, vars_f = _extract_single_hit(
+        hit_f, read_fwd, qual_fwd, ref, cfg.barcode_positions_nobc_0based, cfg.bc_len, cfg.orf_start_nobc_0based
+    )
+    assert [b[0] for b in bcs_f] == [bc1, bc2]
+    assert vars_f == [(f"4{orig_base}>{alt_base}", ord("I") - 33)]
+
+    read_rc = mp.revcomp(read_fwd)
+    qual_rc = qual_fwd[::-1]
+    hit_r = next(aligner.map(read_rc, cs=True))
+    assert hit_r.strand == -1
+    bcs_r, vars_r = _extract_single_hit(
+        hit_r, read_rc, qual_rc, ref, cfg.barcode_positions_nobc_0based, cfg.bc_len, cfg.orf_start_nobc_0based
+    )
+    assert [b[0] for b in bcs_r] == [bc1, bc2]
+    assert vars_r == [(f"4{orig_base}>{alt_base}", ord("I") - 33)]
+
+
+def test_extract_multibase_deletion_exact_coordinates():
+    """Verify multi-base deletions report exact 5' start..end positions (not shifted by L-1)."""
+    amp, orf_s, orf_e, bc = _make_synthetic_amplicon()
+    cfg = RunConfig(
+        title="test_del",
+        infastq=Path("dummy.fastq.gz"),
+        workspace=Path("out"),
+        amplicon_name="synth",
+        amplicon_seq=amp,
+        barcode=bc,
+        orf_start=orf_s,
+        orf_end=orf_e,
+    )
+    ref = cfg.ref_nobc
+    p1, p2 = cfg.barcode_positions_nobc_0based
+    o0 = cfg.orf_start_nobc_0based
+    # Delete 9 bp at 1-based ORF positions 10..18 (codons 4..6)
+    del_s0 = o0 + 9
+    del_e0 = o0 + 18
+    read = ref[:p1] + "ACGTACGTACGTACGT" + ref[p1:del_s0] + ref[del_e0:p2] + "TGCATGCATGCATGCA" + ref[p2:]
+    aligner = mp.Aligner(seq=ref, preset="map-hifi", best_n=1)
+    hit = next(aligner.map(read, cs=True))
+    _, variants = _extract_single_hit(
+        hit, read, "I" * len(read), ref, cfg.barcode_positions_nobc_0based, cfg.bc_len, o0
+    )
+    del_positions = [int(m[:-3]) for m, _ in variants if m.endswith("del")]
+    assert len(del_positions) == 9
+    # Reconstructed deleted sequence must reproduce exact read ORF
+    mut_orf = "".join(ch for i, ch in enumerate(cfg.orf_seq, start=1) if i not in set(del_positions))
+    assert mut_orf == cfg.orf_seq[:9] + cfg.orf_seq[18:]
+
+
+@pytest.mark.parametrize("max_diff", [1, 2])
+def test_pigeonhole_barcode_graph_matches_bruteforce(max_diff: int):
+    rng = random.Random(123 + max_diff)
+    bcs: list[str] = []
+    for _ in range(80):
+        seq = "".join(rng.choice("GC") if i % 2 == 0 else rng.choice("AT") for i in range(20))
+        bcs.append(seq)
+    for base_bc in bcs[:25]:
+        pos = rng.randrange(len(base_bc))
+        bcs.append(base_bc[:pos] + ("A" if base_bc[pos] != "A" else "T") + base_bc[pos + 1 :])
+        bcs.append(base_bc[:pos] + base_bc[pos + 1 :])
+        bcs.append(base_bc[:pos] + "G" + base_bc[pos:])
+        p2 = (pos + 7) % (len(base_bc) - 1)
+        s1 = base_bc[:pos] + base_bc[pos + 1 :]
+        bcs.append(s1[:p2] + ("C" if s1[p2] != "C" else "G") + s1[p2 + 1 :])
+
+    bcs = list(dict.fromkeys(bcs))
+    got = find_barcode_neighbors(bcs, max_diff=max_diff, log_fn=lambda *_: None)
+    got_pairs = {(d, i, j) for d, lst in got.items() for i, j in lst}
+
+    expected_pairs = set()
+    for i in range(len(bcs)):
+        for j in range(i + 1, len(bcs)):
+            d = Levenshtein.distance(bcs[i], bcs[j])
+            if 1 <= d <= max_diff:
+                expected_pairs.add((d, i, j))
+
+    assert got_pairs == expected_pairs
+
+
+def test_hgvs_translation_cases():
+    orf = "ATGGCTGAACTGAAGTAA"  # M A E L K *
+    prot = _translate_dna(orf)
+    assert prot == "MAELK*"
+
+    assert translate_genotype("=", orf, prot) == ("c.=", "p.=", "WT", "c.=", "WT", "p.=", "")
+
+    res = translate_genotype("4G>A", orf, prot)
+    assert res[0] == "c.4G>A"
+    assert res[1] == "p.Ala2Thr"
+    assert res[2] == "GCT2ACT"
+    assert res[4] == "A2T"
+
+    res_mnv = translate_genotype("4G>T;5C>T", orf, prot)
+    assert res_mnv[0] == "c.4_5delinsTT"
+    assert res_mnv[1] == "p.Ala2Phe"
+    assert res_mnv[2] == "GCT2TTT"
+    assert res_mnv[4] == "A2F"
+
+    res_syn = translate_genotype("6T>C", orf, prot)
+    assert res_syn[1] == "p.Ala2="
+    assert res_syn[4] == "A2A"
+    assert res_syn[5] == "p.Ala2="
+
+    res_del = translate_genotype("4del;5del;6del", orf, prot)
+    assert res_del[0] == "c.4_6del"
+    assert res_del[1] == "p.Ala2del"
+    assert res_del[4] == "A2-"
+
+    res_fs = translate_genotype("4del", orf, prot)
+    assert res_fs[0] == "c.4del"
+    assert res_fs[1] == "p.Ala2fs"
+    assert res_fs[4] == "A2fs"
+
+    # Three separate 1-bp insertions (net +3) must still report frameshift at first indel
+    res_3ins = translate_genotype("5insG;10insC;14insA", orf, prot)
+    assert res_3ins[1] == "p.Ala2fs"
+    assert res_3ins[4] == "A2fs"
+
+    res_off = translate_genotype("-10A>G;4G>A;50C>T", orf, prot)
+    assert res_off[0] == "c.4G>A"
+    assert res_off[6] == "-10A>G;50C>T"
+
+
+def test_end_to_end_synthetic_nonunique_and_error_merge(tmp_path: Path):
+    amp, orf_s, orf_e, bc = _make_synthetic_amplicon()
+    cfg = RunConfig(
+        title="synth_e2e",
+        infastq=tmp_path / "reads.fastq.gz",
+        workspace=tmp_path / "ws",
+        amplicon_name="synth",
+        amplicon_seq=amp,
+        barcode=bc,
+        orf_start=orf_s,
+        orf_end=orf_e,
+        max_qdrops=5,
+        min_bcq=20,
+        min_jaccard=0.2,
+        min_matches=1,
+        max_diff=1,
+        min_qual=30,
+        cluster_mode="uptag",
+    )
+    ref = cfg.ref_nobc
+    p1, p2 = cfg.barcode_positions_nobc_0based
+    o0 = cfg.orf_start_nobc_0based
+
+    def _mutate(seq: str, rel1: int, alt: str) -> str:
+        idx = o0 + rel1 - 1
+        return seq[:idx] + alt + seq[idx + 1 :]
+
+    def _alt(seq: str, rel1: int) -> str:
+        cur = seq[o0 + rel1 - 1]
+        return "C" if cur != "C" else "G"
+
+    bc_coll = "AAAAAAAAAAAAAAAA"
+    bc_main = "CCCCCCCCCCCCCCCC"
+    bc_err1 = "CCCCCCCCCCCCCCCG"
+    bc_down = "TTTTTTTTTTTTTTTT"
+
+    mut_a = _mutate(ref, 4, _alt(ref, 4))
+    mut_b = _mutate(ref, 16, _alt(ref, 16))
+    mut_c = _mutate(ref, 28, _alt(ref, 28))
+
+    def _make_read(body: str, ubc: str) -> str:
+        return body[:p1] + ubc + body[p1:p2] + bc_down + body[p2:]
+
+    reads: list[tuple[str, str, str]] = []
+    for i in range(4):
+        s = _make_read(mut_a, bc_coll)
+        reads.append((f"collA_{i}", s, "I" * len(s)))
+    for i in range(3):
+        s = _make_read(mut_b, bc_coll)
+        reads.append((f"collB_{i}", s, "I" * len(s)))
+
+    for i in range(6):
+        if i == 0:
+            idx = o0 + 49
+            s = mut_c[:p1] + bc_main + mut_c[p1:idx] + mut_c[idx + 1 : p2] + bc_down + mut_c[p2:]
+            q = list("I" * len(s))
+            q_del = p1 + len(bc_main) + (idx - p1)
+            q[q_del - 1] = "!"
+            q[q_del] = "!"
+            reads.append((f"main_{i}", s, "".join(q)))
+        else:
+            s = _make_read(mut_c, bc_main)
+            reads.append((f"main_{i}", s, "I" * len(s)))
+
+    s_err = _make_read(mut_c, bc_err1)
+    reads.append(("err_0", s_err, "I" * len(s_err)))
+
+    with gzip.open(cfg.infastq, "wt", encoding="ascii") as fh:
+        for rid, s, q in reads:
+            fh.write(f"@{rid}\n{s}\n+\n{q}\n")
+
+    summary = run_library(cfg, workers=1, skip_qc=False, log_fn=lambda *_: None)
+    assert summary["reads"]["passing"] == 14
+    assert summary["clusters"]["total_final_clusters"] == 3
+    assert summary["clusters"]["nonunique_up_barcodes"] == 1
+    assert (cfg.workspace / "reads_clustering" / "qc" / "qc_report.html").exists()
+
+
+def test_parse_fowlerlab_sample_sheet(tmp_path: Path):
+    amp, orf_s, orf_e, bc = _make_synthetic_amplicon()
+    five = amp[: orf_s - 1]
+    target = amp[orf_s - 1 : orf_e]
+    three = amp[orf_e:]
+    sheet = tmp_path / "sheet.csv"
+    sheet.write_text(
+        "\ufeffgene,assay,fragment,fiveprime,target,threeprime,fastq,maxdiff\n"
+        f"SOS1,abundance,na,{five},{target},{three},sos1.fastq.gz,1\n"
+        f"KSR1,activity,nterm,{five},{target},{three},ksr1.fastq.gz,\n",
+        encoding="utf-8",
+    )
+    cfgs = parse_sample_sheet(sheet, output_dir=tmp_path / "out", data_dir=tmp_path)
+    assert len(cfgs) == 2
+    assert cfgs[0].title.endswith("_SOS1_abundance_na")
+    assert cfgs[0].bc_len == 16
+    assert cfgs[0].max_diff == 1
+    assert cfgs[1].title.endswith("_KSR1_activity_nterm")
