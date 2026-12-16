@@ -20,6 +20,7 @@ Validated on **17.8 million real PacBio reads** across three Fowler Lab Revio MA
 - **Runs on a laptop in minutes, not hours on an HPC cluster:** Replaces `minimap2`/`bwa`/`samtools`/`bowtie2`/`seqret`/`muscle` subprocesses and R scripts with pure Python + native C/C++ wheels (`mappy`, `rapidfuzz`, `isal`, `numpy`, `matplotlib`).
 - **One-command install on macOS & Linux:** Powered by [`uv`](https://docs.astral.sh/uv/) (Python 3.11+, Apple Silicon, Intel macOS, Linux x86_64/ARM64).
 - **Drop-in compatible with existing Fowler Lab & Pacybara workflows:**
+  - Accepts **`.fastq.gz`, `.fastq`, and native `.bam`** inputs (both unaligned PacBio Revio `.hifi_reads.bam` and aligned `.bam` files — no `samtools` needed!)
   - Accepts `FowlerLab/pacbio-pipeline-nf` / `pacybara_prep` CSV sample sheets + `params.yaml` defaults (`subassembly-lite batch`)
   - Accepts classic Pacybara `pacybara_parameters.txt` files (`subassembly-lite run`)
   - Writes standard Pacybara gzipped CSV tables (`clusters_transl_softfilter.csv.gz`, `clusters_transl_filtered.csv.gz`, `clusters_transl.csv.gz`, `clusters.csv.gz`), diagnostic QC PDFs (including barcode-frequency usability & decile coverage), `summary.json`, and a self-contained `qc_report.html`

@@ -463,3 +463,97 @@ def test_probe_fastq_discovers_barcodes_orf_and_writes_runnable_params(tmp_path:
     assert cfg.orf_seq == orf_dna
     assert len(cfg.barcode_positions_1based) == 2
     assert cfg.cluster_mode == "virtual"
+
+
+def _write_synthetic_bam(bam_path: Path, records: list[tuple[str, int, str, str]]) -> None:
+    """Write a minimal valid BGZF BAM file from (qname, flag, bam_stored_seq, phred_qual_str) tuples."""
+    import struct
+    nt_map = {ch: idx for idx, ch in enumerate("=ACMGRSVTWYHKDBN")}
+    with gzip.open(bam_path, "wb") as fh:
+        # BAM header: magic + empty SAM text + 1 reference
+        fh.write(b"BAM\x01")
+        fh.write(struct.pack("<i", 0))
+        fh.write(struct.pack("<i", 1))
+        rname = b"synth_ref\x00"
+        fh.write(struct.pack("<i", len(rname)) + rname + struct.pack("<i", 1000))
+        for qname, flag, seq, qual in records:
+            qn = qname.encode("ascii") + b"\x00"
+            l_seq = len(seq)
+            packed = bytearray((l_seq + 1) // 2)
+            for i, ch in enumerate(seq.upper()):
+                nib = nt_map.get(ch, 15)
+                if i % 2 == 0:
+                    packed[i // 2] |= nib << 4
+                else:
+                    packed[i // 2] |= nib
+            if qual == "*":
+                qbytes = bytes([0xFF] * l_seq)
+            else:
+                qbytes = bytes(ord(c) - 33 for c in qual)
+            core = struct.pack("<iiBBHHHi", 0, 0, len(qn), 60, 0, 0, flag, l_seq)
+            mate = struct.pack("<iii", -1, -1, 0)
+            body = core + mate + qn + bytes(packed) + qbytes
+            fh.write(struct.pack("<i", len(body)) + body)
+
+
+def test_native_bam_reader_and_end_to_end(tmp_path: Path):
+    """Verify native BAM streaming (unmapped, fwd, revcomp, sec/supp skip) + run_library on .bam."""
+    from subassembly_lite.read_io import is_bam_file, iter_read_lengths, iter_reads, strip_read_suffix
+
+    assert strip_read_suffix("m84046_s3.hifi_reads.bam") == "m84046_s3.hifi_reads"
+
+    amp, orf_s, orf_e, bc = _make_synthetic_amplicon()
+    p1 = amp.find(bc)
+    p2 = amp.find(bc, p1 + len(bc))
+    bc1 = "ACTGACTGACTGACTG"
+    bc2 = "TGACTGACTGACTGAC"
+    read_fwd = amp[:p1] + bc1 + amp[p1 + len(bc) : p2] + bc2 + amp[p2 + len(bc) :]
+    # Introduce one SNV in codon 5 so cluster is non-WT
+    o0 = orf_s - 1
+    alt = "A" if read_fwd[o0 + 12] != "A" else "G"
+    read_fwd = read_fwd[: o0 + 12] + alt + read_fwd[o0 + 13 :]
+    qual_fwd = "I" * len(read_fwd)
+
+    # Reverse-aligned BAM record stores revcomp(seq) and reversed(qual)
+    read_rc = mp.revcomp(read_fwd)
+    qual_rc = "H" * 10 + "I" * (len(read_fwd) - 10)  # asymmetric qual to test reversal!
+
+    bam_path = tmp_path / "test_reads.bam"
+    _write_synthetic_bam(
+        bam_path,
+        [
+            ("r_unmapped", 4, read_fwd, qual_fwd),
+            ("r_fwd", 0, read_fwd, qual_fwd),
+            ("r_rev", 16, read_rc, qual_rc),
+            ("r_secondary", 256, read_fwd, qual_fwd),      # must be skipped
+            ("r_supplementary", 2048, read_fwd, qual_fwd),  # must be skipped
+        ],
+    )
+
+    assert is_bam_file(bam_path)
+    lens = list(iter_read_lengths(bam_path))
+    assert lens == [len(read_fwd)] * 3
+
+    recs = list(iter_reads(bam_path))
+    assert [r[0] for r in recs] == ["r_unmapped", "r_fwd", "r_rev"]
+    assert recs[2][1] == read_fwd
+    assert recs[2][2] == qual_rc[::-1]
+
+    # Run full pipeline directly on .bam input
+    cfg = RunConfig(
+        title="bam_e2e",
+        infastq=bam_path,
+        workspace=tmp_path / "ws",
+        amplicon_name="synth",
+        amplicon_seq=amp,
+        barcode=bc,
+        orf_start=orf_s,
+        orf_end=orf_e,
+        min_bcq=30,
+        min_qual=25,
+        cluster_mode="uptag",
+    )
+    summary = run_library(cfg, workers=1, skip_qc=True, log_fn=lambda *_: None)
+    assert summary["passing_reads"] == 3
+    assert summary["soft_filtered"] == 1
+    assert (cfg.workspace / "test_reads_clustering" / "clusters_transl_softfilter.csv.gz").exists()

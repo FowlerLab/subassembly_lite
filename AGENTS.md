@@ -18,7 +18,8 @@ subassembly_lite/
 ├── src/subassembly_lite/
 │   ├── cli.py                           # Click CLI: `run`, `batch`, `inspect`, `probe`
 │   ├── config.py                        # Parses `parameters.txt` & FowlerLab CSV sample sheets
-│   ├── probe.py                         # Offline FASTQ probe (consensus, barcodes, 6-frame ORF, tile, Q-scale)
+│   ├── read_io.py                       # Unified native FASTQ / FASTQ.GZ / BAM streaming (zero samtools)
+│   ├── probe.py                         # Offline FASTQ/BAM probe (consensus, barcodes, 6-frame ORF, tile, Q-scale)
 │   ├── align_extract.py                 # Active-window anchor fast-path + mappy fallback + Q calibration
 │   ├── barcode_graph.py                 # Exact all-vs-all Levenshtein graph (pigeonhole + rapidfuzz)
 │   ├── cluster.py                       # O(N) Union-Find joint BC+genotype clustering + star consensus
@@ -73,7 +74,7 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite batch sample_sheet.csv \
 
 ## 4. Workflow A: Auto-Discover Config from Raw FASTQ (No Plasmid Map Needed)
 
-When a user has a raw PacBio HiFi/Revio `.fastq.gz` and a **gene name** (no `parameters.txt`, SnapGene map, or sample sheet yet), use this workflow to produce a **reproducible, human-auditable `pacybara_parameters.txt`** artifact without modifying the core pipeline:
+When a user has a raw PacBio HiFi/Revio `.fastq.gz`, `.fastq`, or `.bam` (unaligned `.hifi_reads.bam` or aligned `.bam`) and a **gene name** (no `parameters.txt`, SnapGene map, or sample sheet yet), use this workflow to produce a **reproducible, human-auditable `pacybara_parameters.txt`** artifact without modifying the core pipeline:
 
 1. **Retrieve the canonical protein sequence** for the user's gene & organism (e.g., via UniProt reviewed Swiss-Prot entry, Ensembl, or a user-supplied FASTA). If multiple splice isoforms exist, start with the canonical isoform and verify identity against the reads in Step 2.
 2. **Run the offline read-only probe** (~10–25 seconds on a full Revio FASTQ):

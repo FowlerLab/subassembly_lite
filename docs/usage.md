@@ -19,7 +19,7 @@ Drop-in compatible with `FowlerLab/pacbio-pipeline-nf` / `pacybara_prep` CSV sam
 - `fiveprime` — Constant sequence upstream of `target`, **containing the literal barcode motif** (e.g., `...TGTACANNNNNNNNNNNNNNNNTGTACA...`)
 - `target` — Coding sequence of interest (length must be divisible by 3)
 - `threeprime` — Constant sequence downstream of `target` (for dual-tag libraries, also contains the second barcode motif)
-- `fastq` — Path to the `.fastq.gz` / `.fastq` file (absolute or relative to `--data-dir`)
+- `fastq` — Path to the `.fastq.gz`, `.fastq`, or `.bam` file (unaligned PacBio `.hifi_reads.bam` or aligned `.bam`; absolute or relative to `--data-dir`)
 
 **Optional per-row override columns** (fall back to `--defaults params.yaml` or built-in Revio defaults):
 `barcode`, `maxqdrops`, `minbcq`, `minjaccard`, `minmatches`, `maxdiff`, `minqual`, `clustermode`.
@@ -80,7 +80,7 @@ CTAGCGCCGGTCTTAA...TGTACANNNNNNNNNNNNNNNNTGTACA...ATGGAGCCACCACGG...TAGGAGCTCGCT
 | Key | Default (Revio) | Description |
 | :--- | :--- | :--- |
 | `TITLE` | *(required)* | Library name shown in logs and QC report. |
-| `INFASTQ` | *(required)* | Path to PacBio CCS / HiFi `.fastq.gz` or `.fastq` (overrideable with `--fastq`). |
+| `INFASTQ` | *(required)* | Path to PacBio CCS / HiFi `.fastq.gz`, `.fastq`, or `.bam` (unaligned or aligned; overrideable with `--fastq`). |
 | `WORKSPACE` | *(required)* | Output workspace directory (overrideable with `--workspace`). |
 | `BARCODE` | `NNNNNNNNNNNNNNNN` | Literal IUPAC degeneracy motif placed inside the amplicon sequence (1 occurrence for single-tag, 2 for dual-tag, e.g., `SWSWSWSWSWSWSWSW`). |
 | `ORFSTART` | *(required)* | 1-based inclusive start position of the coding sequence in the amplicon. |
@@ -143,7 +143,7 @@ uv run subassembly-lite batch sample_sheet.csv \
 
 ### `subassembly-lite probe`
 
-De novo read-only discovery of the plasmid consensus, barcode motif(s), `+`-strand ORF coordinates, mutagenized tile, and Q-score scale directly from a raw PacBio HiFi/Revio FASTQ — **no SnapGene map or pre-existing config required**. Outputs a clean JSON report and can optionally draft a ready-to-review `pacybara_parameters.txt` artifact.
+De novo read-only discovery of the plasmid consensus, barcode motif(s), `+`-strand ORF coordinates, mutagenized tile, and Q-score scale directly from a raw PacBio HiFi/Revio `.fastq.gz`, `.fastq`, or `.bam` — **no SnapGene map, `samtools`, or pre-existing config required**. Outputs a clean JSON report and can optionally draft a ready-to-review `pacybara_parameters.txt` artifact.
 
 ```bash
 uv run subassembly-lite probe reads.fastq.gz \

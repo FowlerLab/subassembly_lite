@@ -24,7 +24,7 @@ def main() -> None:
 @main.command("run")
 @click.argument("parameter_file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--fastq", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
-              help="Override INFASTQ from the parameter file.")
+              help="Override INFASTQ from the parameter file (.fastq.gz, .fastq, or .bam).")
 @click.option("--workspace", type=click.Path(file_okay=False, path_type=Path), default=None,
               help="Override WORKSPACE output directory.")
 @click.option("--cluster-mode", type=click.Choice(["uptag", "downtag", "virtual"]), default=None,
@@ -172,7 +172,7 @@ def probe_cmd(
     scan_reads: int,
     sample_reads: int,
 ) -> None:
-    """De novo probe a FASTQ to discover amplicon consensus, barcode(s), ORF coordinates, and Q scale."""
+    """De novo probe a FASTQ/BAM to discover amplicon consensus, barcode(s), ORF coordinates, and Q scale."""
     report = probe_fastq(
         fastq,
         protein_seq=protein_seq,

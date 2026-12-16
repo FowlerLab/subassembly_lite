@@ -8,7 +8,6 @@ human review or an AI-agent workflow (`AGENTS.md`) that produces a reproducible,
 from __future__ import annotations
 
 import datetime
-import gzip
 import re
 import time
 from collections import Counter, defaultdict
@@ -17,11 +16,7 @@ from pathlib import Path
 import mappy as mp
 import numpy as np
 
-try:
-    from isal import igzip as fast_gzip
-except ImportError:  # pragma: no cover
-    fast_gzip = gzip  # type: ignore[assignment]
-
+from subassembly_lite.read_io import iter_read_lengths, iter_reads, strip_read_suffix
 from subassembly_lite.translate import CODON_TABLE
 
 _CS_RE = re.compile(r"(:[0-9]+|\*[a-zA-Z]{2}|\+[a-zA-Z]+|-[a-zA-Z]+)")
@@ -46,12 +41,6 @@ _IUPAC_FROM_SET = {
 _RC_IUPAC = str.maketrans("ACGTRYMKWSBDHVN", "TGCAYRKMWSHDVBN")
 _BASE_IDX = {"A": 0, "C": 1, "G": 2, "T": 3}
 _IDX_BASE = "ACGT"
-
-
-def _open_fastq(path: Path):
-    if str(path).endswith(".gz"):
-        return fast_gzip.open(path, "rt", encoding="ascii", errors="replace")
-    return open(path, "rt", encoding="ascii", errors="replace")
 
 
 def _translate(seq: str) -> str:
@@ -81,18 +70,9 @@ def _find_modal_reads(
     """Pass 1: length histogram over up to scan_limit reads; Pass 2: strided sample near mode."""
     bin_counts: Counter[int] = Counter()
     total_scanned = 0
-    with _open_fastq(fastq_path) as fh:
-        while total_scanned < scan_limit:
-            h = fh.readline()
-            if not h:
-                break
-            s = fh.readline().rstrip("\r\n")
-            fh.readline()
-            fh.readline()
-            if not s:
-                continue
-            total_scanned += 1
-            bin_counts[len(s) // 50] += 1
+    for rlen in iter_read_lengths(fastq_path, max_reads=scan_limit):
+        total_scanned += 1
+        bin_counts[rlen // 50] += 1
 
     if total_scanned == 0:
         raise ValueError(f"No reads found in {fastq_path}")
@@ -104,22 +84,13 @@ def _find_modal_reads(
 
     reads: list[tuple[str, str]] = []
     seen_near = 0
-    idx = 0
-    with _open_fastq(fastq_path) as fh:
-        while idx < total_scanned and len(reads) < target_reads:
-            h = fh.readline()
-            if not h:
-                break
-            s = fh.readline().rstrip("\r\n")
-            fh.readline()
-            q = fh.readline().rstrip("\r\n")
-            if not s:
-                continue
-            idx += 1
-            if abs(len(s) - mode_center) <= 150:
-                if seen_near % stride == 0:
-                    reads.append((s.upper(), q))
-                seen_near += 1
+    for _rid, s, q in iter_reads(fastq_path, max_reads=total_scanned):
+        if abs(len(s) - mode_center) <= 150:
+            if seen_near % stride == 0:
+                reads.append((s.upper(), q))
+                if len(reads) >= target_reads:
+                    break
+            seen_near += 1
 
     return total_scanned, mode_center, near_total, reads
 
@@ -607,7 +578,7 @@ def probe_fastq(
     if write_consensus is not None:
         cons_path = Path(write_consensus)
         cons_path.parent.mkdir(parents=True, exist_ok=True)
-        cons_name = title or fq.stem.replace(".fastq", "").replace(".fq", "")
+        cons_name = title or strip_read_suffix(fq.name)
         cons_path.write_text(f">{cons_name}\n{amplicon_with_bc}\n", encoding="utf-8")
 
     params_written: str | None = None
@@ -626,7 +597,7 @@ def probe_fastq(
             amplicon_with_bc, final_bcs = _build_amplicon_with_motifs(consensus_fwd, bc_fwd)
 
         out_p = Path(write_parameters)
-        lib_title = title or fq.stem.replace(".fastq", "").replace(".fq", "")
+        lib_title = title or strip_read_suffix(fq.name)
         ws_path = Path(workspace) if workspace else out_p.resolve().parent / f"{lib_title}_out"
         prov = [
             f"Probe summary: {scanned:,} reads scanned, modal len ~{mode_len} bp, {n_aln2} aligned reads",

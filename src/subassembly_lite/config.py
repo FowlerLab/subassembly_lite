@@ -12,6 +12,8 @@ from typing import Mapping
 
 import yaml
 
+from subassembly_lite.read_io import strip_read_suffix
+
 # FowlerLab / pacybara_prep defaults (Revio / DeepConsensus)
 REVIO_DEFAULTS: dict[str, object] = {
     "barcode": "NNNNNNNNNNNNNNNN",
@@ -152,11 +154,7 @@ class RunConfig:
 
     @property
     def out_prefix(self) -> str:
-        name = self.infastq.name
-        for suffix in (".fastq.gz", ".fq.gz", ".fastq", ".fq"):
-            if name.endswith(suffix):
-                return name[: -len(suffix)]
-        return self.infastq.stem
+        return strip_read_suffix(self.infastq.name)
 
 
 def _expand_path(raw: str, base_dir: Path | None = None) -> Path:

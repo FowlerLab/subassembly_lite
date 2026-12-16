@@ -30,6 +30,7 @@ except ImportError:  # pragma: no cover
     fast_gzip = gzip  # type: ignore[assignment]
 
 from subassembly_lite.config import RunConfig
+from subassembly_lite.read_io import iter_read_batches
 
 _CS_TOKEN_RE = re.compile(r"(:[0-9]+|\*[a-zA-Z]{2}|\+[a-zA-Z]+|-[a-zA-Z]+)")
 _ANCHOR_LEN = 16
@@ -567,30 +568,8 @@ def iter_fastq_batches(
     batch_size: int = 4000,
     max_reads: int | None = None,
 ) -> Iterator[list[tuple[str, str, str]]]:
-    """Stream FASTQ / FASTQ.GZ in batches using C-accelerated isal decompression."""
-    opener = fast_gzip.open if str(fastq_path).endswith(".gz") else open
-    batch: list[tuple[str, str, str]] = []
-    seen = 0
-    with opener(fastq_path, "rt", encoding="ascii") as fh:
-        while True:
-            header = fh.readline()
-            if not header:
-                break
-            seq = fh.readline().rstrip("\r\n")
-            fh.readline()  # '+'
-            qual = fh.readline().rstrip("\r\n")
-            if not seq or not qual:
-                break
-            rid = header[1:].split(None, 1)[0]
-            batch.append((rid, seq, qual))
-            seen += 1
-            if len(batch) >= batch_size:
-                yield batch
-                batch = []
-            if max_reads is not None and seen >= max_reads:
-                break
-    if batch:
-        yield batch
+    """Stream FASTQ, FASTQ.GZ, or BAM in batches using C-accelerated isal decompression."""
+    yield from iter_read_batches(fastq_path, batch_size=batch_size, max_reads=max_reads)
 
 
 def calibrate_quality_thresholds(
