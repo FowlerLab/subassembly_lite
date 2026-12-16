@@ -1,0 +1,105 @@
+# AGENTS.md — Guide for AI Coding & Research Agents
+
+This file provides concise, practical instructions for AI agents (Antigravity, Claude Code, Codex, Cursor, etc.) working with or running **`subassembly_lite`** on behalf of users.
+
+## 1. What This Repo Does
+
+`subassembly_lite` is a fast, cross-platform Python + C/C++ wheel re-implementation of **Pacybara** (long-read PacBio HiFi / Revio barcode-to-genotype subassembly). It replaces the legacy HPC/SLURM + R + `bowtie2`/`samtools`/`muscle` pipeline so a biologist can map 3–10M PacBio Revio reads to barcode-variant tables in 5–20 minutes on a laptop (<5 GB RAM).
+
+- **Scope:** Pacybara long-read subassembly **only** (not BarseqPro short-read counting).
+- **Zero external CLI dependencies:** Do **not** introduce shell calls to `minimap2`, `samtools`, `bowtie2`, `seqret`, `muscle`, `Rscript`, Conda, or Docker. Everything must run inside `uv` via pure Python + PyPI wheels (`mappy`, `rapidfuzz`, `numpy`, `isal`, `matplotlib`, `pyyaml`, `click`).
+
+## 2. Repository Map
+
+```text
+subassembly_lite/
+├── pyproject.toml                       # Package metadata, deps, CLI entrypoint (subassembly-lite)
+├── uv.lock                              # Locked cross-platform dependency graph
+├── src/subassembly_lite/
+│   ├── cli.py                           # Click CLI: `run`, `batch`, `inspect`
+│   ├── config.py                        # Parses `parameters.txt` & FowlerLab CSV sample sheets
+│   ├── align_extract.py                 # Active-window anchor fast-path + mappy fallback + Q calibration
+│   ├── barcode_graph.py                 # Exact all-vs-all Levenshtein graph (pigeonhole + rapidfuzz)
+│   ├── cluster.py                       # O(N) Union-Find joint BC+genotype clustering + star consensus
+│   ├── translate.py                     # Pure-Python HGVS/protein translator, collision flags, CSV writer
+│   ├── qc.py                            # 8 Pacybara QC PDFs + summary.json + self-contained qc_report.html
+│   └── pipeline.py                      # End-to-end orchestration (`run_library`)
+├── tests/
+│   └── test_subassembly_lite.py         # Unit + end-to-end synthetic tests (must stay fast & deterministic)
+└── docs/
+    ├── usage.md                         # Input formats, CLI reference, output schemas, troubleshooting
+    ├── architecture.md                  # Algorithms, coordinate conventions, differences vs. Pacybara
+    └── benchmarks.md                    # Real-data validation across SOS1, ARAF, KSR1, and LDLR
+```
+
+## 3. Essential Commands
+
+Always run through `uv`:
+
+```bash
+# Install / sync environment (includes pytest)
+uv sync --extra dev
+
+# Run test suite (fast, ~2 seconds)
+MPLCONFIGDIR=/tmp/mpl_cache uv run pytest -v
+
+# Inspect Q-score distribution on a FASTQ before committing to a full run
+uv run subassembly-lite inspect params.txt --fastq reads.fastq.gz
+
+# Quick 10,000-read smoke test (~2-3 seconds)
+MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite run params.txt --max-reads 10000
+
+# Full single-library run
+MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite run params.txt --cpus 8
+
+# Batch run from FowlerLab/pacybara_prep CSV sample sheet
+MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite batch sample_sheet.csv \
+  --data-dir /path/to/fastqs \
+  --output-dir /path/to/output \
+  --defaults params.yaml \
+  --resume
+```
+
+*(Note: Setting `MPLCONFIGDIR=/tmp/mpl_cache` avoids Matplotlib font-cache permission warnings inside sandboxed agent environments.)*
+
+## 4. Workflow for Helping a User Run a New Library
+
+When a user asks you to subassemble a PacBio FASTQ library, follow this checklist:
+
+1. **Gather & validate the construct sequence:**
+   - You need: (a) the FASTQ (`.fastq.gz`), (b) the full linearized amplicon/plasmid sequence containing the literal barcode motif (e.g., `NNNNNNNNNNNNNNNN` or `SWSWSW...`), and (c) the coding sequence coordinates (`ORFSTART`..`ORFEND`, 1-based inclusive, length divisible by 3) — OR a `pacybara_prep` CSV with `fiveprime`, `target`, `threeprime`.
+   - **Critical check (full gene ORF vs. mutagenized tile):** Ask or verify whether the user wants variants numbered relative to the **full gene ORF** (`ATG..stop`, matching published Simon et al. IGVF maps) or only a sub-region `target` tile. `ORFSTART..ORFEND` must be in-frame and divisible by 3; `config.py` enforces this and raises `ValueError` otherwise.
+   - Verify the barcode motif appears **exactly once** (single-tag: `CLUSTERMODE=uptag`) or **exactly twice** (dual-tag: `CLUSTERMODE=virtual` or `uptag`/`downtag`).
+2. **Check Q-score scale first:**
+   - Run `subassembly-lite inspect` on 5,000 reads.
+   - Revio / DeepConsensus FASTQs typically have median barcode base Q ≈ 40 → use `MINBCQ=32`, `MINQUAL=27` (or pass `--auto-qual`).
+   - Legacy Sequel II CCS FASTQs have median Q ≈ 93 → use `MINBCQ=70`, `MINQUAL=40` (or pass `--auto-qual`).
+3. **Always do a 10k-read smoke test before a multi-million-read run:**
+   - Run with `--max-reads 10000` first.
+   - Verify in `qc/summary.json` that `pass_rate` is healthy (typically 70–92%), `missingBarcode` is small (<5%), and `insufficientCoverage` is small (<10%).
+   - If `missingBarcode` or `insufficientCoverage` is high (>20%), STOP and check the amplicon orientation, barcode motif length/position, or whether the reads are truncated.
+4. **Run the full library & report key QC numbers:**
+   - For libraries with >8M reads or tight RAM (<16 GB), consider `--omit-read-ids` (omits the `reads` pipe-delimited ID column from CSVs to save significant RAM/disk).
+   - After completion, inspect `<workspace>/<prefix>_clustering/qc/summary.json` and point the user to:
+     - Main final map: `clusters_transl_softfilter.csv.gz`
+     - Strict collision-free map: `clusters_transl_filtered.csv.gz`
+     - Interactive HTML QC summary: `qc/qc_report.html`
+
+## 5. Critical Invariants & Gotchas (Read Before Editing Code)
+
+- **Do NOT "re-introduce" original Pacybara's deletion bug:** Original Pacybara (`yogiseq::varcallCandidates` + `pacybara_extractBCORF.R` line 349) has a verified bug that shifts every multi-base deletion of length $L \ge 2$ downstream by $+(L-1)$ bases. `subassembly_lite` calls true 1-based deletion coordinates directly from the alignment. If a benchmark comparison against an old Pacybara CSV shows ~12% raw mismatch exclusively on multi-base deletions, check `+(L-1)` shift before assuming `subassembly_lite` is wrong.
+- **Active window (`[BC..ORF] ± 200 bp`) is intentional:** By default, `align_extract.py` aligns only `[min(BC, ORF) - 200 .. max(BC, ORF) + 200]`. This gives a 3–5× speedup on 8–12 kb plasmids AND prevents noisy backbone indels on low-pass CCS reads from dropping full-amplicon Jaccard below `0.2` and creating fake collision clusters. Users who explicitly want off-target backbone variants can pass `--full-amplicon`.
+- **Fast-path anchor invariants (`align_extract.py`):** The gap-free fast-path allows up to 12 total SNVs (including 2–3 bp single-codon MNVs common in DMS oligo pools) and falls back to `mappy` whenever indels, anchor mismatches, or `>= 4` clustered diffs within 8 bp occur. Never loosen fast-path checks without running full alignment-parity checks against `mappy`.
+- **Barcode shift repair (`align_extract.py`):** When a barcode edge matches flanking bases (e.g., homopolymer runs), minimap2 can left- or right-shift the insertion by up to ±5 bp. Shift repair must verify that the intervening reference bases match verbatim before accepting.
+- **Lazy Matplotlib import (`qc.py`):** Keep `matplotlib` imported inside `generate_qc_outputs()` (not at module top-level) so CLI startup, `inspect`, and `--skip-qc` runs stay fast and never touch Matplotlib caches unnecessarily.
+- **Deterministic tests:** Any bug fix in `align_extract.py`, `barcode_graph.py`, `cluster.py`, or `translate.py` MUST include a focused unit test in `tests/test_subassembly_lite.py` and pass `uv run pytest -v`.
+
+## 6. Key Output Files
+
+Inside `<workspace>/<fastq_stem>_clustering/`:
+- `clusters_transl_softfilter.csv.gz` — **Primary barcode-to-variant map** (`size >= 2`, clean clusters + dominant collision clusters with `> 66.6%` of barcode reads).
+- `clusters_transl_filtered.csv.gz` — Strict map (`size >= 2`, zero collisions; compact 9-column schema).
+- `clusters_transl.csv.gz` — All clusters prior to size/collision filtering (14 columns).
+- `clusters.csv.gz` — Pre-translation raw clusters (`virtualBarcode,upBarcode,reads,size,geno`).
+- `qc/summary.json` — Machine-readable run metrics (read counts, exception counts, cluster fates, timings).
+- `qc/qc_report.html` — Self-contained HTML report with all 8 embedded QC plots.

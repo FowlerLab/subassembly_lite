@@ -4,37 +4,47 @@ A fast, cross-platform, single-command re-implementation of [Pacybara](https://g
 
 ## Benchmarks (Apple M4, 10 cores, 32 GB RAM)
 
-| Dataset | Reads | Amplicon | Runtime | Peak RAM | Concordance |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| **Simon et al. (2026) `SOS1_abundance`** (Revio, `IGVFFI3208LLDE`) | 5,504,708 | 10.3 kb plasmid | **19m 38s** | **3.44 GB** | **99.14%** shared BCs, **99.64%** exact non-del `aaChanges` vs. `IGVFFI0809XDBI`\* |
-| **Weile et al. (2024) `LDLR` R01** (Sequel II CCS, `SRR27176476`) | 1,524,467 | 3.0 kb dual-BC | **4m 24s** | **1.25 GB** | 78,989 soft-filtered clones, 17.4% remediable collisions (paper: ~80k, 17.3%) |
+Validated on **17.8 million real PacBio reads** across three Fowler Lab Revio MAPK libraries ([Simon et al., 2026](https://data.igvf.org/)) and the original Pacybara Sequel II benchmark ([Weile et al., 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC9980134/)):
 
-*\*Also fixes a multi-base deletion `+(L − 1)` downstream coordinate shift bug in legacy `yogiseq::varcallCandidates` + `pacybara_extractBCORF.R` (verified directly on raw `SOS1` PacBio reads).*
+| Library | Reads | Amplicon / ORF | Runtime | Peak RAM | Shared BCs vs. Pacybara | Exact Variant Match\* |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`ARAF_nterm_act`** (Revio, `IGVFFI3087JIVH`) | 3,752,065 | 7.3 kb / 1.8 kb | **7m 19s** | **4.22 GB** | **99.16%** (336,864 / 339,730) | **99.48%** (99.90% non-del `aaChanges`) |
+| **`KSR1_nterm_abu`** (Revio, `IGVFFI4256POPM`) | 7,039,636 | 9.1 kb / 2.8 kb | **12m 24s** | **4.73 GB** | **99.16%** (321,038 / 323,751) | **99.55%** (99.81% non-del `aaChanges`) |
+| **`SOS1_abundance`** (Revio, `IGVFFI3208LLDE`) | 5,504,708 | 10.3 kb / 4.0 kb | **19m 38s** | **3.44 GB** | **99.14%** (255,587 / 257,807) | **99.03%** (99.63% non-del `aaChanges`) |
+| **`LDLR` R01** (Sequel II, `SRR27176476`) | 1,524,467 | 3.0 kb dual-BC | **4m 24s** | **1.25 GB** | 78,989 soft-filtered clones | 17.4% remediable collisions (paper: ~80k, 17.3%) |
 
-## Features
+*\*Non-deletion clones (~85% of each library) match published `aaChanges` verbatim at 99.6–99.9%. For multi-base deletions ($L \ge 2$ bp), `subassembly_lite` reports exact alignment coordinates, fixing a legacy `+(L − 1)` downstream coordinate shift bug in original Pacybara (`yogiseq::varcallCandidates` + `pacybara_extractBCORF.R`). See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown.*
 
-- **Cross-platform, one-command install (`uv`):** Pure Python + native C/C++ wheels (`mappy`/minimap2, `rapidfuzz`, `isal`, `numpy`, `matplotlib`) on macOS (Apple Silicon & Intel) and Linux (x86_64 & ARM64).
-- **Drop-in compatibility with existing Fowler Lab workflows:**
-  - Batch CSV sample sheets (`gene,assay,fragment,fiveprime,target,threeprime,fastq` + `params.yaml` defaults from `FowlerLab/pacbio-pipeline-nf` / `pacybara_prep`)
-  - Classic Pacybara `pacybara_parameters.txt` files
-  - Standard Pacybara gzipped CSV outputs (`clusters.csv.gz`, `clusters_transl.csv.gz`, `clusters_transl_filtered.csv.gz`, `clusters_transl_softfilter.csv.gz`) + all 8 QC PDFs + self-contained `qc_report.html` and `summary.json`
-- **Algorithmic speedups (50–500× faster, 10–50× less RAM):**
-  - Active `[barcode .. ORF]` window alignment with vectorized gap-free fast-path (including single-codon 2–3 bp MNVs) and automatic `mappy` (minimap2 `map-hifi`) fallback on sliced sub-reads
-  - **100% exact** all-vs-all barcode edit-distance graph via pigeonhole block seeding + SIMD Levenshtein (`rapidfuzz`) — replaces `seqret`, `bowtie2`, and `pacybara_calcEdits.R`
-  - `O(N)` joint barcode + genotype clustering on deduplicated `(barcode, genotype)` groups with Union-Find and in-process consensus calling (eliminates `O(N^2)` read-pair explosions and `muscle` subprocesses)
-  - Built-in Q-score inspection (`subassembly-lite inspect`) and auto-calibration (`--auto-qual`) across CCS, DeepConsensus, and Revio HiFi scales
+## Why `subassembly_lite`?
+
+- **Runs on a laptop in minutes, not hours on an HPC cluster:** Replaces `minimap2`/`bwa`/`samtools`/`bowtie2`/`seqret`/`muscle` subprocesses and R scripts with pure Python + native C/C++ wheels (`mappy`, `rapidfuzz`, `isal`, `numpy`, `matplotlib`).
+- **One-command install on macOS & Linux:** Powered by [`uv`](https://docs.astral.sh/uv/) (Python 3.11+, Apple Silicon, Intel macOS, Linux x86_64/ARM64).
+- **Drop-in compatible with existing Fowler Lab & Pacybara workflows:**
+  - Accepts `FowlerLab/pacbio-pipeline-nf` / `pacybara_prep` CSV sample sheets + `params.yaml` defaults (`subassembly-lite batch`)
+  - Accepts classic Pacybara `pacybara_parameters.txt` files (`subassembly-lite run`)
+  - Writes standard Pacybara gzipped CSV tables (`clusters_transl_softfilter.csv.gz`, `clusters_transl_filtered.csv.gz`, `clusters_transl.csv.gz`, `clusters.csv.gz`), all 8 QC PDFs, `summary.json`, and a self-contained `qc_report.html`
+- **Cleaner calls on full-plasmid Revio reads:** Aligns the active `[barcode .. ORF] ± 200 bp` window by default, preventing noisy 1-bp indels in the 5 kb vector backbone from splitting low-pass CCS reads into spurious size-1 collision clusters.
 
 ## Installation
 
-Requires [uv](https://docs.astral.sh/uv/) (Python 3.11+):
+Install [`uv`](https://docs.astral.sh/uv/getting-started/installation/) if you don't have it, then clone and sync:
 
 ```bash
+git clone https://github.com/fowlerlab1/subassembly_lite.git
+cd subassembly_lite
 uv sync
+```
+
+Verify the installation:
+
+```bash
+uv run subassembly-lite --help
 ```
 
 ## Quick Start
 
-### 1. Batch CSV sample sheet (Fowler Lab `pacbio-pipeline-nf` / `pacybara_prep` format)
+### 1. Run a batch from a Fowler Lab CSV sample sheet (`pacybara_prep` format)
+
 ```bash
 uv run subassembly-lite batch sample_sheet.csv \
   --data-dir /path/to/fastqs \
@@ -43,25 +53,36 @@ uv run subassembly-lite batch sample_sheet.csv \
   --resume
 ```
 
-### 2. Classic Pacybara parameter file
+### 2. Run a single library from a classic Pacybara `parameters.txt`
+
 ```bash
 uv run subassembly-lite run pacybara_parameters.txt
 ```
 
-Optional overrides:
+With overrides (e.g., smoke-testing the first 10,000 reads or auto-calibrating Q-scores):
+
 ```bash
 uv run subassembly-lite run pacybara_parameters.txt \
   --fastq my_revio_reads.fastq.gz \
   --workspace results/my_lib \
-  --cluster-mode virtual \
   --auto-qual \
   --cpus 8
 ```
 
-### 3. Inspect Q-score distribution before running
+### 3. Inspect read Q-scores before running
+
+PacBio Sequel II CCS (Q up to 93) and Revio / DeepConsensus (Q capped at 40) use different Phred scales. Check yours in ~2 seconds:
+
 ```bash
-uv run subassembly-lite inspect pacybara_parameters.txt --fastq my_revio_reads.fastq.gz
+uv run subassembly-lite inspect pacybara_parameters.txt --fastq my_reads.fastq.gz
 ```
+
+## Documentation
+
+- **[User Guide & CLI Reference](docs/usage.md)** — Input formats (`sample_sheet.csv`, `pacybara_parameters.txt`), full-gene ORF vs. mutagenized-tile coordinates, all CLI flags, output CSV schemas, and troubleshooting.
+- **[Architecture & Algorithms](docs/architecture.md)** — How barcodes and ORFs are extracted, exact pigeonhole barcode graph, $O(N)$ clustering, HGVS translation, and differences vs. original Pacybara.
+- **[Benchmarks & Validation](docs/benchmarks.md)** — Reproducible validation against 4 published PacBio datasets, per-stage timings, and verification of the legacy Pacybara `+(L − 1)` deletion bug.
+- **[AI Agent Guide (`AGENTS.md`)](AGENTS.md)** — Instructions for AI coding assistants (Antigravity, Claude Code, Codex, Cursor, etc.) to run libraries, validate configs, and extend the codebase safely.
 
 ## Development
 
@@ -72,4 +93,4 @@ uv run pytest -v
 
 ## License
 
-GPL-3.0-or-later (matching Pacybara).
+GPL-3.0-or-later (matching [Pacybara](https://github.com/rothlab/pacybara)).
