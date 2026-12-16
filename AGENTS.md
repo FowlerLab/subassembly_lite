@@ -39,6 +39,8 @@ Always run through `uv`:
 ```bash
 # Install / sync environment (includes pytest)
 uv sync --extra dev
+# On Apple Silicon macOS with python.org universal2 Python, use:
+# uv sync --extra dev --python-preference only-managed
 
 # Run test suite (fast, ~2 seconds)
 MPLCONFIGDIR=/tmp/mpl_cache uv run pytest -v
