@@ -4,9 +4,9 @@ This file provides concise, practical instructions for AI agents (Antigravity, C
 
 ## 1. What This Repo Does
 
-`subassembly_lite` is a fast, cross-platform Python + C/C++ wheel re-implementation of **Pacybara** (long-read PacBio HiFi / Revio barcode-to-genotype subassembly). It replaces the legacy HPC/SLURM + R + `bowtie2`/`samtools`/`muscle` pipeline so a biologist can map 3–10M PacBio Revio reads to barcode-variant tables in 5–20 minutes on a laptop (<5 GB RAM).
+`subassembly_lite` is a fast, cross-platform Python + C/C++ wheel re-implementation of **Pacybara** (long-read PacBio HiFi / Revio barcode-to-genotype subassembly), built as the upstream sibling of [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite). It replaces the legacy HPC/SLURM + R + `bowtie2`/`samtools`/`muscle` pipeline so a biologist can map 3–10M PacBio Revio reads to barcode-variant tables in 5–20 minutes on a laptop (<5 GB RAM) — or fan out an entire flowcell in parallel on an SGE HPC cluster with zero code changes.
 
-- **Scope:** Pacybara long-read subassembly **only** (not BarseqPro short-read counting).
+- **Scope:** Pacybara long-read subassembly **only** (use [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite) for downstream Illumina short-read barcode counting and variant scoring).
 - **Zero external CLI dependencies:** Do **not** introduce shell calls to `minimap2`, `samtools`, `bowtie2`, `seqret`, `muscle`, `Rscript`, Conda, or Docker. Everything must run inside `uv` via pure Python + PyPI wheels (`mappy`, `rapidfuzz`, `numpy`, `isal`, `matplotlib`, `pyyaml`, `click`).
 
 ## 2. Repository Map
@@ -30,6 +30,7 @@ subassembly_lite/
 │   └── test_subassembly_lite.py         # Unit + end-to-end synthetic tests (must stay fast & deterministic)
 └── docs/
     ├── usage.md                         # Input formats, CLI reference, output schemas, troubleshooting
+    ├── cluster.md                       # Running on UW GS SGE cluster (array jobs, SSH ControlMaster, shared layout)
     ├── architecture.md                  # Algorithms, coordinate conventions, differences vs. Pacybara
     └── benchmarks.md                    # Real-data validation across SOS1, ARAF, KSR1, and LDLR
 ```
@@ -120,7 +121,26 @@ When a user already has a `parameters.txt` or `pacybara_prep` CSV sample sheet, 
      - Strict collision-free map: `clusters_transl_filtered.csv.gz`
      - Interactive HTML QC summary: `qc/qc_report.html`
 
-## 6. Critical Invariants & Gotchas (Read Before Editing Code)
+## 6. Workflow C: Running on an HPC Cluster (UW GS SGE)
+
+No pipeline code changes are required to run `subassembly_lite` on a headless Linux SGE cluster (`qc.py` lazily sets `matplotlib.use("Agg")`, native `.bam` streaming needs no `samtools`, and `uv` manages all wheels). See [docs/cluster.md](docs/cluster.md) for the shared cluster directory convention (`raw_data/PacBio/<run_id>/`, `pipeline_outputs/SUBASSEMBLY/<run_id>/`), `pipeline_notes` (`pipeline=library_build`), and ready-to-submit single-job and SGE array templates.
+
+### Cluster Rules (Strict)
+- **Never write outside the user's approved target directory** (keep `uv`, caches, repo checkout, SGE logs, and `pipeline_outputs/` strictly inside approved paths; treat `raw_data/` as strictly read-only).
+- **Never run heavy subassembly on a login node** (`nexus3`). Submit compute work via **SGE (`qsub`)** (with `-P <project>` if required, e.g. `-P shendure_bbi`) or use an allocated `qlogin` compute node for lightweight `probe` / smoke tests.
+- **Never ask the user to paste passwords or Duo codes into chat.** Use an SSH `ControlMaster` session authenticated once by the user (`ssh -MNf gs`).
+- **Always pass `--cpus "${NSLOTS:-8}"` and `MPLCONFIGDIR="${TMPDIR:-/tmp}/mpl_cache"`** inside SGE job scripts so `subassembly-lite` respects granted SGE slots (instead of `os.cpu_count() - 1`) and keeps Matplotlib caches off NFS.
+
+1. **User authenticates once in their own terminal** (`ssh -MNf gs`).
+2. **Agent inspects `raw_data/PacBio/<run_id>/` read-only** (preferring `.bam` over `.fastq.gz` when both exist, and reading any `SampleSheet` / `pipeline_notes` metadata).
+3. **Agent probes each library** (via `qlogin` or a short SGE probe job) to generate `<run_out>/configs/<lib>_parameters.txt` and reviews any anomalies (isoforms, engineered backgrounds, multi-peak empty-vector/fragment reads, truncated ORFs) with the user before submitting.
+4. **Agent writes `configs_list.txt` and submits an SGE array job** (`-pe serial 8`, `-l mfree=2G` per slot [4G or `--omit-read-ids` for >8M reads], `-l h_rt=02:00:00`):
+   ```bash
+   ssh gs "cd <approved_dir> && qsub -t 1-\$(wc -l < <out>/configs_list.txt) <out>/sge_jobs/run_array.sge <out>/configs_list.txt"
+   ```
+5. **Monitor with `qstat`**, then inspect each `<out>/runs/<lib>/<prefix>_clustering/qc/summary.json` and summarize read pass rate, soft/strict clones, Top-50% barcode usability, single-AA coverage, and notable QC diagnostics (and link `qc/qc_report.html`).
+
+## 7. Critical Invariants & Gotchas (Read Before Editing Code)
 
 - **Do NOT "re-introduce" original Pacybara's deletion bug:** Original Pacybara (`yogiseq::varcallCandidates` + `pacybara_extractBCORF.R` line 349) has a verified bug that shifts every multi-base deletion of length $L \ge 2$ downstream by $+(L-1)$ bases. `subassembly_lite` calls true 1-based deletion coordinates directly from the alignment. If a benchmark comparison against an old Pacybara CSV shows ~12% raw mismatch exclusively on multi-base deletions, check `+(L-1)` shift before assuming `subassembly_lite` is wrong.
 - **Active window (`[BC..ORF] ± 200 bp`) is intentional:** By default, `align_extract.py` aligns only `[min(BC, ORF) - 200 .. max(BC, ORF) + 200]`. This gives a 3–5× speedup on 8–12 kb plasmids AND prevents noisy backbone indels on low-pass CCS reads from dropping full-amplicon Jaccard below `0.2` and creating fake collision clusters. Users who explicitly want off-target backbone variants can pass `--full-amplicon`.
@@ -129,7 +149,7 @@ When a user already has a `parameters.txt` or `pacybara_prep` CSV sample sheet, 
 - **Lazy Matplotlib import (`qc.py`):** Keep `matplotlib` imported inside `generate_qc_outputs()` (not at module top-level) so CLI startup, `inspect`, and `--skip-qc` runs stay fast and never touch Matplotlib caches unnecessarily.
 - **Deterministic tests:** Any bug fix in `align_extract.py`, `barcode_graph.py`, `cluster.py`, or `translate.py` MUST include a focused unit test in `tests/test_subassembly_lite.py` and pass `uv run pytest -v`.
 
-## 7. Key Output Files
+## 8. Key Output Files
 
 Inside `<workspace>/<fastq_stem>_clustering/`:
 - `clusters_transl_softfilter.csv.gz` — **Primary barcode-to-variant map** (`size >= 2`, clean clusters + dominant collision clusters with `> 66.6%` of barcode reads).

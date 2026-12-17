@@ -1,6 +1,6 @@
 # subassembly_lite
 
-A fast, cross-platform, single-command re-implementation of [Pacybara](https://github.com/rothlab/pacybara) (Weile et al., *Bioinformatics* 2024, [PMC9980134](https://pmc.ncbi.nlm.nih.gov/articles/PMC9980134/)) for long-read PacBio HiFi / Revio barcode-to-genotype subassembly on laptops and desktops — with **zero HPC cluster, zero Conda, zero Docker, and zero R dependencies**.
+A fast, cross-platform, single-command re-implementation of [Pacybara](https://github.com/rothlab/pacybara) (Weile et al., *Bioinformatics* 2024, [PMC9980134](https://pmc.ncbi.nlm.nih.gov/articles/PMC9980134/)) for long-read PacBio HiFi / Revio barcode-to-genotype subassembly on **laptops, desktops, or an SGE HPC cluster** — with **zero Conda, zero Docker, zero `samtools`, and zero R dependencies**. Built as the upstream sibling of [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite).
 
 ## Benchmarks (Apple M4, 10 cores, 32 GB RAM)
 
@@ -17,7 +17,7 @@ Validated on **17.8 million real PacBio reads** across three Fowler Lab Revio MA
 
 ## Why `subassembly_lite`?
 
-- **Runs on a laptop in minutes, not hours on an HPC cluster:** Replaces `minimap2`/`bwa`/`samtools`/`bowtie2`/`seqret`/`muscle` subprocesses and R scripts with pure Python + native C/C++ wheels (`mappy`, `rapidfuzz`, `isal`, `numpy`, `matplotlib`).
+- **Runs on a laptop in minutes — or fans out across an SGE cluster:** Replaces `minimap2`/`bwa`/`samtools`/`bowtie2`/`seqret`/`muscle` subprocesses and R scripts with pure Python + native C/C++ wheels (`mappy`, `rapidfuzz`, `isal`, `numpy`, `matplotlib`). Works identically on macOS, Linux desktops, and headless SGE HPC nodes with zero code changes (see [docs/cluster.md](docs/cluster.md)).
 - **One-command install on macOS & Linux:** Powered by [`uv`](https://docs.astral.sh/uv/) (Python 3.11+, Apple Silicon, Intel macOS, Linux x86_64/ARM64).
 - **Drop-in compatible with existing Fowler Lab & Pacybara workflows:**
   - Accepts **`.fastq.gz`, `.fastq`, and native `.bam`** inputs (both unaligned PacBio Revio `.hifi_reads.bam` and aligned `.bam` files — no `samtools` needed!)
@@ -95,9 +95,10 @@ uv run subassembly-lite inspect pacybara_parameters.txt --fastq my_reads.fastq.g
 ## Documentation
 
 - **[User Guide & CLI Reference](docs/usage.md)** — Input formats (`sample_sheet.csv`, `pacybara_parameters.txt`), full-gene ORF vs. mutagenized-tile coordinates, all CLI flags, output CSV schemas, and troubleshooting.
+- **[HPC Cluster Guide (UW GS SGE)](docs/cluster.md)** — Running single libraries or full Revio flowcells via SGE array jobs, shared cluster directory conventions (`raw_data/`, `pipeline_outputs/`), SSH `ControlMaster` agentic workflow, and downstream handoff to [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite).
 - **[Architecture & Algorithms](docs/architecture.md)** — How barcodes and ORFs are extracted, exact pigeonhole barcode graph, $O(N)$ clustering, HGVS translation, and differences vs. original Pacybara.
 - **[Benchmarks & Validation](docs/benchmarks.md)** — Reproducible validation against 4 published PacBio datasets, per-stage timings, and verification of the legacy Pacybara `+(L − 1)` deletion bug.
-- **[AI Agent Guide (`AGENTS.md`)](AGENTS.md)** — Instructions for AI coding assistants (Antigravity, Claude Code, Codex, Cursor, etc.) to run libraries, validate configs, and extend the codebase safely.
+- **[AI Agent Guide (`AGENTS.md`)](AGENTS.md)** — Local and SGE cluster (SSH `ControlMaster` + Duo 2FA) playbooks for AI coding assistants (Antigravity, Claude Code, Codex, Cursor, etc.).
 
 ## Development
 
