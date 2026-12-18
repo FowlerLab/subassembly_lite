@@ -9,6 +9,14 @@ This file provides concise, practical instructions for AI agents (Antigravity, C
 - **Scope:** Pacybara long-read subassembly **only** (use [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite) for downstream Illumina short-read barcode counting and variant scoring).
 - **Zero external CLI dependencies:** Do **not** introduce shell calls to `minimap2`, `samtools`, `bowtie2`, `seqret`, `muscle`, `Rscript`, Conda, or Docker. Everything must run inside `uv` via pure Python + PyPI wheels (`mappy`, `rapidfuzz`, `numpy`, `isal`, `matplotlib`, `pyyaml`, `click`).
 
+## Cluster & Filesystem Safety Rules (Strict)
+
+When running on a shared lab cluster (e.g., UW Genome Sciences SGE):
+- **Never write, modify, move, or delete any file outside the user's home directory (`$HOME` / `~`) or `/net/fowler/vol1/shared/pipeline_outputs/`** (unless the user explicitly approves an additional target directory in the session).
+- **Treat `raw_data/` and `reference_data/` as strictly read-only** — never modify, rename, or delete raw PacBio FASTQs/BAMs, sample sheets, or existing maps.
+- Pin `uv`, `XDG_CACHE_HOME`, and `MPLCONFIGDIR` caches inside `$HOME` (or compute-node `$TMPDIR`).
+- Never run heavy multi-million-read subassembly jobs on a login node; submit via SGE (`qsub`) or an allocated `qlogin` compute node.
+
 ## 2. Repository Map
 
 ```text
