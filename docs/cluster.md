@@ -1,6 +1,6 @@
 # Running `subassembly_lite` on an HPC Cluster (UW GS SGE)
 
-Although `subassembly_lite` runs comfortably on a laptop or desktop, it also scales cleanly onto a headless Linux HPC cluster (such as the UW Genome Sciences SGE cluster) with **zero pipeline code changes** — and pairs directly with its downstream sibling [`seqtoscore`](https://github.com/FowlerLab/seqtoscore).
+Although `subassembly_lite` runs comfortably on a laptop or desktop, it also scales cleanly onto a headless Linux HPC cluster (such as the UW Genome Sciences SGE cluster) with **zero pipeline code changes** — and pairs directly with [`bclconvert`](https://github.com/FowlerLab/bclconvert) (Illumina demux) and [`seqtoscore`](https://github.com/FowlerLab/seqtoscore) (downstream barcode counting & variant scoring).
 
 Using an SGE array job, an entire 10–30 library PacBio Revio flowcell finishes in **~10–20 minutes of wall-clock time** instead of running sequentially on a laptop.
 
@@ -19,20 +19,23 @@ Using an SGE array job, an entire 10–30 library PacBio Revio flowcell finishes
 
 ## Shared Cluster Directory Convention
 
-Aligned with [`seqtoscore`'s shared layout](https://github.com/FowlerLab/seqtoscore/blob/main/docs/agentic_manifest_workflow.md):
+Aligned with [`bclconvert`](https://github.com/FowlerLab/bclconvert) and [`seqtoscore`'s shared layout](https://github.com/FowlerLab/seqtoscore/blob/main/docs/agentic_manifest_workflow.md):
 
 ```text
-<SHARED_ROOT>/
+/net/fowler/vol1/shared/
 ├── raw_data/                                  # Immutable per-instrument-run inputs (READ-ONLY)
-│   ├── pacbio/<run_id>/                       #   SampleSheet, raw .hifi_reads.bam / .fastq.gz
-│   └── illumina/<run_id>/                     #   Demuxed short-read FASTQs (for seqtoscore)
+│   ├── pacbio/<run_id>/                       #   SampleSheet + raw .hifi_reads.bam / .fastq.gz ONLY (never write LUTs here)
+│   └── illumina/<run_id>/demux/               #   Demuxed short-read FASTQs from bclconvert (for seqtoscore)
 ├── reference_data/                            # Versioned reference files (e.g. standards CSVs)
-└── pipeline_outputs/
-    ├── SUBASSEMBLY/<run_id>/                  # One self-contained output folder per PacBio run
+└── pipeline_outputs/                          # Group-writable (`chmod g+ws`) for multi-user fowlerlab access
+    ├── SUBASSEMBLY/<run_id>/                  # Canonical home for subassembly_lite BC LUTs + qc/
     │   ├── configs/                           #   Probed & audited <library>_parameters.txt + probe JSONs
     │   ├── runs/<library>/                    #   <prefix>_clustering/clusters_transl_softfilter.csv.gz + qc/
     │   └── sge_jobs/                          #   SGE array scripts, job list, and sge_logs/
-    └── LABELSEQ/<experiment_id>/              # Downstream seqtoscore runs consuming the BC LUTs
+    ├── LABELSEQ/<experiment_id>/              # Downstream seqtoscore runs consuming the BC LUTs
+    ├── SORTSEQ/<experiment_id>/
+    ├── GROWTH/<experiment_id>/
+    └── LibraryBuild/<experiment_id>/
 ```
 
 ### Optional `pipeline_notes` Column on PacBio Sample Sheets

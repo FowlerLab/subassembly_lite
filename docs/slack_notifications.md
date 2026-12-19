@@ -28,12 +28,12 @@ printf '%s\n' 'C0123456789' > ~/.config/fowlerlab/slack_channel
 MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite notify-slack \
   /path/to/staged_run_outputs \
   --run-label 20261218_PacBio \
-  --cluster-path /net/fowler/vol1/shared/raw_data/pacbio/20261218_PacBio
+  --cluster-path /net/fowler/vol1/shared/pipeline_outputs/SUBASSEMBLY/20261218_PacBio
 
 # Post summary + native multi-page QC PDF to #ngs_sequencing after confirming preview
 MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite notify-slack \
   /path/to/staged_run_outputs \
   --run-label 20261218_PacBio \
-  --cluster-path /net/fowler/vol1/shared/raw_data/pacbio/20261218_PacBio \
+  --cluster-path /net/fowler/vol1/shared/pipeline_outputs/SUBASSEMBLY/20261218_PacBio \
   --send
 ```

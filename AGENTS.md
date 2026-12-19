@@ -138,7 +138,7 @@ When a user already has a `parameters.txt` or `pacybara_prep` CSV sample sheet, 
 
 ## 6. Workflow C: Running on an HPC Cluster (UW GS SGE)
 
-No pipeline code changes are required to run `subassembly_lite` on a headless Linux SGE cluster (`qc.py` lazily sets `matplotlib.use("Agg")`, native `.bam` streaming needs no `samtools`, and `uv` manages all wheels). See [docs/cluster.md](docs/cluster.md) for the shared cluster directory convention (`raw_data/pacbio/<run_id>/`, `pipeline_outputs/SUBASSEMBLY/<run_id>/`), `pipeline_notes` (`pipeline=library_build`), and ready-to-submit single-job and SGE array templates.
+No pipeline code changes are required to run `subassembly_lite` on a headless Linux SGE cluster (`qc.py` lazily sets `matplotlib.use("Agg")`, native `.bam` streaming needs no `samtools`, and `uv` manages all wheels). See [docs/cluster.md](docs/cluster.md) for the shared cluster directory convention (read-only raw PacBio reads in `/net/fowler/vol1/shared/raw_data/pacbio/<run_id>/`; all generated BC LUTs, configs, and `qc/` outputs in `/net/fowler/vol1/shared/pipeline_outputs/SUBASSEMBLY/<run_id>/` — never write BC LUTs into `raw_data/`), `pipeline_notes` (`pipeline=library_build`), and ready-to-submit single-job and SGE array templates.
 
 ### Cluster Rules (Strict)
 - **Never write outside `$HOME` or `/net/fowler/vol1/shared/pipeline_outputs/`** (except approved dataset-local `AGENTS.md` notes under `raw_data/` / `reference_data/`; keep all data files strictly read-only and keep shared outputs group-writable via `chmod -R g+rwX`).
