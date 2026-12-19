@@ -1,6 +1,6 @@
 # Running `subassembly_lite` on an HPC Cluster (UW GS SGE)
 
-Although `subassembly_lite` runs comfortably on a laptop or desktop, it also scales cleanly onto a headless Linux HPC cluster (such as the UW Genome Sciences SGE cluster) with **zero pipeline code changes** — and pairs directly with its downstream sibling [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite).
+Although `subassembly_lite` runs comfortably on a laptop or desktop, it also scales cleanly onto a headless Linux HPC cluster (such as the UW Genome Sciences SGE cluster) with **zero pipeline code changes** — and pairs directly with its downstream sibling [`seqtoscore`](https://github.com/FowlerLab/seqtoscore).
 
 Using an SGE array job, an entire 10–30 library PacBio Revio flowcell finishes in **~10–20 minutes of wall-clock time** instead of running sequentially on a laptop.
 
@@ -19,21 +19,20 @@ Using an SGE array job, an entire 10–30 library PacBio Revio flowcell finishes
 
 ## Shared Cluster Directory Convention
 
-Aligned with [`labelseq-lite`'s shared layout](https://github.com/FowlerLab/labelseq-lite/blob/main/docs/agentic_manifest_workflow.md):
+Aligned with [`seqtoscore`'s shared layout](https://github.com/FowlerLab/seqtoscore/blob/main/docs/agentic_manifest_workflow.md):
 
 ```text
 <SHARED_ROOT>/
 ├── raw_data/                                  # Immutable per-instrument-run inputs (READ-ONLY)
-│   ├── PacBio/<run_id>/                       #   SampleSheet, raw .hifi_reads.bam / .fastq.gz
-│   └── Illumina/<run_id>/                     #   Demuxed short-read FASTQs (for labelseq-lite)
-├── reference_data/
-│   └── labelseq/                              # Versioned reference files (e.g. standards_v1.csv)
+│   ├── pacbio/<run_id>/                       #   SampleSheet, raw .hifi_reads.bam / .fastq.gz
+│   └── illumina/<run_id>/                     #   Demuxed short-read FASTQs (for seqtoscore)
+├── reference_data/                            # Versioned reference files (e.g. standards CSVs)
 └── pipeline_outputs/
     ├── SUBASSEMBLY/<run_id>/                  # One self-contained output folder per PacBio run
     │   ├── configs/                           #   Probed & audited <library>_parameters.txt + probe JSONs
     │   ├── runs/<library>/                    #   <prefix>_clustering/clusters_transl_softfilter.csv.gz + qc/
     │   └── sge_jobs/                          #   SGE array scripts, job list, and sge_logs/
-    └── LABELSEQ/<experiment_id>/              # Downstream labelseq-lite runs consuming the BC LUTs
+    └── LABELSEQ/<experiment_id>/              # Downstream seqtoscore runs consuming the BC LUTs
 ```
 
 ### Optional `pipeline_notes` Column on PacBio Sample Sheets
@@ -159,21 +158,21 @@ AI agents (Antigravity, Claude Code, Codex, Cursor) can run the full discover �
 ### Plain-Language Example Prompts
 
 - **Subassemble a full PacBio Revio flowcell on SGE:**
-  > *"Using `AGENTS.md` and `docs/cluster.md`, inspect the PacBio Revio `.bam` files in `raw_data/PacBio/261004` on `gs`. Probe each library against its canonical human UniProt protein, show me a quick table of detected ORFs, barcodes, isoforms, and length peaks for confirmation, then submit an SGE array job to write outputs into `pipeline_outputs/SUBASSEMBLY/261004` and summarize QC when done."*
+  > *"Using `AGENTS.md` and `docs/cluster.md`, inspect the PacBio Revio `.bam` files in `raw_data/pacbio/261004` on `gs`. Probe each library against its canonical human UniProt protein, show me a quick table of detected ORFs, barcodes, isoforms, and length peaks for confirmation, then submit an SGE array job to write outputs into `pipeline_outputs/SUBASSEMBLY/261004` and summarize QC when done."*
 - **Run a single library with a known config on SGE:**
   > *"Submit `pipeline_outputs/SUBASSEMBLY/261004/configs/RET_SB1_parameters.txt` via `qsub` on `gs` (`-pe serial 8`, `-l mfree=2G`), monitor `qstat`, and report the summary metrics and `qc_report.html` path when finished."*
 
 ---
 
-## Handoff to `labelseq-lite`
+## Handoff to `seqtoscore`
 
 Each finished library writes its primary barcode-to-variant lookup table and QC bundle to:
 
 ```text
 <workspace>/<input_stem>_clustering/
-├── clusters_transl_softfilter.csv.gz   # Pass directly to `labelseq-lite --map lib=<path>`
+├── clusters_transl_softfilter.csv.gz   # Pass directly to `seqtoscore --map lib=<path>`
 ├── clusters_transl_filtered.csv.gz     # Strict collision-free alternative
 └── qc/
-    ├── qc_report.html                  # Automatically bundled by `labelseq-lite` into downstream QC
+    ├── qc_report.html                  # Automatically bundled by `seqtoscore` into downstream QC
     └── summary.json
 ```

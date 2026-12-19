@@ -4,18 +4,19 @@ This file provides concise, practical instructions for AI agents (Antigravity, C
 
 ## 1. What This Repo Does
 
-`subassembly_lite` is a fast, cross-platform Python + C/C++ wheel re-implementation of **Pacybara** (long-read PacBio HiFi / Revio barcode-to-genotype subassembly), built as the upstream sibling of [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite). It replaces the legacy HPC/SLURM + R + `bowtie2`/`samtools`/`muscle` pipeline so a biologist can map 3–10M PacBio Revio reads to barcode-variant tables in 5–20 minutes on a laptop (<5 GB RAM) — or fan out an entire flowcell in parallel on an SGE HPC cluster with zero code changes.
+`subassembly_lite` is a fast, cross-platform Python + C/C++ wheel re-implementation of **Pacybara** (long-read PacBio HiFi / Revio barcode-to-genotype subassembly), built as the upstream sibling of [`seqtoscore`](https://github.com/FowlerLab/seqtoscore). It replaces the legacy HPC/SLURM + R + `bowtie2`/`samtools`/`muscle` pipeline so a biologist can map 3–10M PacBio Revio reads to barcode-variant tables in 5–20 minutes on a laptop (<5 GB RAM) — or fan out an entire flowcell in parallel on an SGE HPC cluster with zero code changes.
 
-- **Scope:** Pacybara long-read subassembly **only** (use [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite) for downstream Illumina short-read barcode counting and variant scoring).
+- **Scope:** Pacybara long-read subassembly **only** (use [`seqtoscore`](https://github.com/FowlerLab/seqtoscore) for downstream Illumina short-read barcode counting and variant scoring).
 - **Zero external CLI dependencies:** Do **not** introduce shell calls to `minimap2`, `samtools`, `bowtie2`, `seqret`, `muscle`, `Rscript`, Conda, or Docker. Everything must run inside `uv` via pure Python + PyPI wheels (`mappy`, `rapidfuzz`, `numpy`, `isal`, `matplotlib`, `pyyaml`, `click`).
 
 ## Cluster & Filesystem Safety Rules (Strict)
 
 When running on a shared lab cluster (e.g., UW Genome Sciences SGE):
-- **Never write, modify, move, or delete any file outside the user's home directory (`$HOME` / `~`) or `/net/fowler/vol1/shared/pipeline_outputs/`** (unless the user explicitly approves an additional target directory in the session).
-- **Treat `raw_data/` and `reference_data/` as strictly read-only** — never modify, rename, or delete raw PacBio FASTQs/BAMs, sample sheets, or existing maps.
+- **Never write, modify, move, or delete any file outside the user's home directory (`$HOME` / `~`) or `/net/fowler/vol1/shared/pipeline_outputs/`** (unless the user explicitly approves an additional target directory in the session), with one narrow exception below for dataset-local `AGENTS.md` notes. Keep shared outputs group-writable (`chmod -R g+rwX`) for `fowlerlab`.
+- **Treat all data files in `raw_data/` and `reference_data/` as strictly read-only** — never modify, rename, or delete raw PacBio FASTQs/BAMs, sample sheets, or existing maps.
+  - **Dataset-local `AGENTS.md` exception (progressive disclosure):** Agents **may** create or update a plain-text `AGENTS.md` inside a target `raw_data/` or `reference_data/` directory (only after confirming with the user and when directory permissions allow) to document dataset-specific quirks (e.g., construct isoform notes, overlapping legacy LUT sets) without bloating repo-wide `AGENTS.md`. **Always check for and read any `AGENTS.md` files in an inspected `raw_data/`/`reference_data/` directory and its parent directories up to `raw_data/` before probing or running.**
 - Pin `uv`, `XDG_CACHE_HOME`, and `MPLCONFIGDIR` caches inside `$HOME` (or compute-node `$TMPDIR`).
-- Never run heavy multi-million-read subassembly jobs on a login node; submit via SGE (`qsub`) or an allocated `qlogin` compute node.
+- Never run heavy multi-million-read subassembly jobs on a login node (`nexus3`); submit via SGE (`qsub`) or an allocated `qlogin` compute node. Note that non-login `ssh gs` shells need `/opt/sge/bin/lx-amd64` on `PATH` and `/opt/sge/default/common/settings.sh` sourced (avoid `set -u` while sourcing `/etc/profile` due to `/etc/profile.d/Z97-byobu.sh`), and invoke commands with `ssh -o BatchMode=yes gs` so expired ControlMaster sessions fail cleanly instead of hanging.
 
 ## 2. Repository Map
 
@@ -131,16 +132,16 @@ When a user already has a `parameters.txt` or `pacybara_prep` CSV sample sheet, 
 
 ## 6. Workflow C: Running on an HPC Cluster (UW GS SGE)
 
-No pipeline code changes are required to run `subassembly_lite` on a headless Linux SGE cluster (`qc.py` lazily sets `matplotlib.use("Agg")`, native `.bam` streaming needs no `samtools`, and `uv` manages all wheels). See [docs/cluster.md](docs/cluster.md) for the shared cluster directory convention (`raw_data/PacBio/<run_id>/`, `pipeline_outputs/SUBASSEMBLY/<run_id>/`), `pipeline_notes` (`pipeline=library_build`), and ready-to-submit single-job and SGE array templates.
+No pipeline code changes are required to run `subassembly_lite` on a headless Linux SGE cluster (`qc.py` lazily sets `matplotlib.use("Agg")`, native `.bam` streaming needs no `samtools`, and `uv` manages all wheels). See [docs/cluster.md](docs/cluster.md) for the shared cluster directory convention (`raw_data/pacbio/<run_id>/`, `pipeline_outputs/SUBASSEMBLY/<run_id>/`), `pipeline_notes` (`pipeline=library_build`), and ready-to-submit single-job and SGE array templates.
 
 ### Cluster Rules (Strict)
-- **Never write outside the user's approved target directory** (keep `uv`, caches, repo checkout, SGE logs, and `pipeline_outputs/` strictly inside approved paths; treat `raw_data/` as strictly read-only).
-- **Never run heavy subassembly on a login node** (`nexus3`). Submit compute work via **SGE (`qsub`)** (with `-P <project>` if required, e.g. `-P shendure_bbi`) or use an allocated `qlogin` compute node for lightweight `probe` / smoke tests.
-- **Never ask the user to paste passwords or Duo codes into chat.** Use an SSH `ControlMaster` session authenticated once by the user (`ssh -MNf gs`).
+- **Never write outside `$HOME` or `/net/fowler/vol1/shared/pipeline_outputs/`** (except approved dataset-local `AGENTS.md` notes under `raw_data/` / `reference_data/`; keep all data files strictly read-only and keep shared outputs group-writable via `chmod -R g+rwX`).
+- **Never run heavy subassembly on a login node** (`nexus3`). Submit compute work via **SGE (`qsub`)** (loading `/opt/sge/bin/lx-amd64` + `/opt/sge/default/common/settings.sh` in non-login SSH shells, and `-P <project>` if required) or use an allocated `qlogin` compute node for lightweight `probe` / smoke tests.
+- **Never ask the user to paste passwords or Duo codes into chat.** Use an SSH `ControlMaster` session authenticated once by the user (`ssh -MNf gs`) with `ssh -o BatchMode=yes gs`.
 - **Always pass `--cpus "${NSLOTS:-8}"` and `MPLCONFIGDIR="${TMPDIR:-/tmp}/mpl_cache"`** inside SGE job scripts so `subassembly-lite` respects granted SGE slots (instead of `os.cpu_count() - 1`) and keeps Matplotlib caches off NFS.
 
 1. **User authenticates once in their own terminal** (`ssh -MNf gs`).
-2. **Agent inspects `raw_data/PacBio/<run_id>/` read-only** (preferring `.bam` over `.fastq.gz` when both exist, and reading any `SampleSheet` / `pipeline_notes` metadata).
+2. **Agent inspects `raw_data/pacbio/<run_id>/` read-only** (checking for any dataset-local `AGENTS.md` notes first, preferring `.bam` over `.fastq.gz` when both exist, and reading any `SampleSheet` / `pipeline_notes` metadata).
 3. **Agent probes each library** (via `qlogin` or a short SGE probe job) to generate `<run_out>/configs/<lib>_parameters.txt` and reviews any anomalies (isoforms, engineered backgrounds, multi-peak empty-vector/fragment reads, truncated ORFs) with the user before submitting.
 4. **Agent writes `configs_list.txt` and submits an SGE array job** (`-pe serial 8`, `-l mfree=2G` per slot [4G or `--omit-read-ids` for >8M reads], `-l h_rt=02:00:00`):
    ```bash

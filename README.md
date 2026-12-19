@@ -1,6 +1,6 @@
 # subassembly_lite
 
-A fast, cross-platform, single-command re-implementation of [Pacybara](https://github.com/rothlab/pacybara) (Weile et al., *Bioinformatics* 2024, [PMC9980134](https://pmc.ncbi.nlm.nih.gov/articles/PMC9980134/)) for long-read PacBio HiFi / Revio barcode-to-genotype subassembly on **laptops, desktops, or an SGE HPC cluster** — with **zero Conda, zero Docker, zero `samtools`, and zero R dependencies**. Built as the upstream sibling of [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite).
+A fast, cross-platform, single-command re-implementation of [Pacybara](https://github.com/rothlab/pacybara) (Weile et al., *Bioinformatics* 2024, [PMC9980134](https://pmc.ncbi.nlm.nih.gov/articles/PMC9980134/)) for long-read PacBio HiFi / Revio barcode-to-genotype subassembly on **laptops, desktops, or an SGE HPC cluster** — with **zero Conda, zero Docker, zero `samtools`, and zero R dependencies**. Built as the upstream sibling of [`seqtoscore`](https://github.com/FowlerLab/seqtoscore).
 
 ## Benchmarks (Apple M4, 10 cores, 32 GB RAM)
 
@@ -95,7 +95,7 @@ uv run subassembly-lite inspect pacybara_parameters.txt --fastq my_reads.fastq.g
 ## Documentation
 
 - **[User Guide & CLI Reference](docs/usage.md)** — Input formats (`sample_sheet.csv`, `pacybara_parameters.txt`), full-gene ORF vs. mutagenized-tile coordinates, all CLI flags, output CSV schemas, and troubleshooting.
-- **[HPC Cluster Guide (UW GS SGE)](docs/cluster.md)** — Running single libraries or full Revio flowcells via SGE array jobs, shared cluster directory conventions (`raw_data/`, `pipeline_outputs/`), SSH `ControlMaster` agentic workflow, and downstream handoff to [`labelseq-lite`](https://github.com/FowlerLab/labelseq-lite).
+- **[HPC Cluster Guide (UW GS SGE)](docs/cluster.md)** — Running single libraries or full Revio flowcells via SGE array jobs, shared cluster directory conventions (`raw_data/`, `pipeline_outputs/`), SSH `ControlMaster` agentic workflow, and downstream handoff to [`seqtoscore`](https://github.com/FowlerLab/seqtoscore).
 - **[Architecture & Algorithms](docs/architecture.md)** — How barcodes and ORFs are extracted, exact pigeonhole barcode graph, $O(N)$ clustering, HGVS translation, and differences vs. original Pacybara.
 - **[Benchmarks & Validation](docs/benchmarks.md)** — Reproducible validation against 4 published PacBio datasets, per-stage timings, and verification of the legacy Pacybara `+(L − 1)` deletion bug.
 - **[AI Agent Guide (`AGENTS.md`)](AGENTS.md)** — Local and SGE cluster (SSH `ControlMaster` + Duo 2FA) playbooks for AI coding assistants (Antigravity, Claude Code, Codex, Cursor, etc.).
