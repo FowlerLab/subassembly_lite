@@ -13,6 +13,13 @@ from subassembly_lite.align_extract import calibrate_quality_thresholds
 from subassembly_lite.config import parse_parameter_file, parse_sample_sheet
 from subassembly_lite.pipeline import run_library
 from subassembly_lite.probe import probe_fastq
+from subassembly_lite.slack import (
+    DEFAULT_CHANNEL,
+    post_subassembly_slack,
+    resolve_slack_channel,
+    resolve_slack_token,
+    slack_setup_instructions,
+)
 
 
 @click.group()
@@ -186,6 +193,52 @@ def probe_cmd(
         cluster_mode=cluster_mode,
     )
     click.echo(json.dumps(report, indent=2))
+
+
+@main.command("notify-slack")
+@click.argument("paths", nargs=-1, required=True, type=click.Path(exists=True, path_type=Path))
+@click.option("--channel", type=str, default=None, help=f"Target Slack channel name or ID (default: {DEFAULT_CHANNEL}).")
+@click.option("--run-label", type=str, default=None, help="Short run header label (e.g. 20261218_PacBio).")
+@click.option("--cluster-path", type=str, default=None, help="Cluster output path to display when posting from a local staged copy.")
+@click.option("--attach", "attachments", multiple=True, type=click.Path(exists=True, dir_okay=False, path_type=Path), help="Additional PDF/PNG file(s) to attach (repeatable).")
+@click.option("--no-qc-pdf", is_flag=True, help="Skip compiling and attaching the multi-page QC summary PDF.")
+@click.option("--qc-pdf-out", type=click.Path(path_type=Path), default=None, help="Explicit output path for the compiled QC summary PDF.")
+@click.option("--no-channel-mention", is_flag=True, help="Do not prefix the message with @channel (<!channel>).")
+@click.option("--token", type=str, default=None, help="Slack bot token (`xoxb-...`); prefer ~/.config/fowlerlab/slack_bot_token or ~/.config/seqtoscore/slack_bot_token.")
+@click.option("--send", is_flag=True, help="Actually post to Slack (default is safe dry-run preview).")
+def notify_slack_cmd(
+    paths: tuple[Path, ...],
+    channel: str | None,
+    run_label: str | None,
+    cluster_path: str | None,
+    attachments: tuple[Path, ...],
+    no_qc_pdf: bool,
+    qc_pdf_out: Path | None,
+    no_channel_mention: bool,
+    token: str | None,
+    send: bool,
+) -> None:
+    """Preview (dry-run) or post subassembly-lite summary + native QC PDF to #ngs_sequencing."""
+    eff_channel = resolve_slack_channel(channel)
+    eff_token = resolve_slack_token(token)
+
+    if send and not eff_token:
+        click.echo(slack_setup_instructions(eff_channel), err=True)
+        sys.exit(2)
+
+    res = post_subassembly_slack(
+        list(paths),
+        token=eff_token or "DRY_RUN",
+        channel=eff_channel,
+        run_label=run_label,
+        cluster_path=cluster_path,
+        include_qc_pdf=not no_qc_pdf,
+        qc_pdf_path=qc_pdf_out,
+        extra_attachments=list(attachments),
+        mention_channel=not no_channel_mention,
+        dry_run=not send,
+    )
+    click.echo(json.dumps(res, indent=2))
 
 
 if __name__ == "__main__":

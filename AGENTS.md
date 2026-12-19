@@ -25,7 +25,7 @@ subassembly_lite/
 ├── pyproject.toml                       # Package metadata, deps, CLI entrypoint (subassembly-lite)
 ├── uv.lock                              # Locked cross-platform dependency graph
 ├── src/subassembly_lite/
-│   ├── cli.py                           # Click CLI: `run`, `batch`, `inspect`, `probe`
+│   ├── cli.py                           # Click CLI: `run`, `batch`, `inspect`, `probe`, `notify-slack`
 │   ├── config.py                        # Parses `parameters.txt` & FowlerLab CSV sample sheets
 │   ├── read_io.py                       # Unified native FASTQ / FASTQ.GZ / BAM streaming (zero samtools)
 │   ├── probe.py                         # Offline FASTQ/BAM probe (consensus, barcodes, 6-frame ORF, tile, Q-scale)
@@ -34,12 +34,14 @@ subassembly_lite/
 │   ├── cluster.py                       # O(N) Union-Find joint BC+genotype clustering + star consensus
 │   ├── translate.py                     # Pure-Python HGVS/protein translator, collision flags, CSV writer
 │   ├── qc.py                            # Pacybara QC PDFs + bcFrequencyUsability + summary.json + qc_report.html
+│   ├── slack.py                         # Slack #ngs_sequencing notifier (<!channel> summary + native QC PDF)
 │   └── pipeline.py                      # End-to-end orchestration (`run_library`)
 ├── tests/
 │   └── test_subassembly_lite.py         # Unit + end-to-end synthetic tests (must stay fast & deterministic)
 └── docs/
     ├── usage.md                         # Input formats, CLI reference, output schemas, troubleshooting
     ├── cluster.md                       # Running on UW GS SGE cluster (array jobs, SSH ControlMaster, shared layout)
+    ├── slack_notifications.md           # Slack Bot Token setup & notify-slack dry-run / --send usage
     ├── architecture.md                  # Algorithms, coordinate conventions, differences vs. Pacybara
     └── benchmarks.md                    # Real-data validation across SOS1, ARAF, KSR1, and LDLR
 ```
@@ -78,6 +80,10 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite batch sample_sheet.csv \
   --output-dir /path/to/output \
   --defaults params.yaml \
   --resume
+
+# Preview (dry-run) or send a run summary + native QC PDF to #ngs_sequencing
+MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite notify-slack \
+  /path/to/output --run-label 20261218_PacBio [--send]
 ```
 
 *(Note: Setting `MPLCONFIGDIR=/tmp/mpl_cache` avoids Matplotlib font-cache permission warnings inside sandboxed agent environments.)*
@@ -148,6 +154,10 @@ No pipeline code changes are required to run `subassembly_lite` on a headless Li
    ssh gs "cd <approved_dir> && qsub -t 1-\$(wc -l < <out>/configs_list.txt) <out>/sge_jobs/run_array.sge <out>/configs_list.txt"
    ```
 5. **Monitor with `qstat`**, then inspect each `<out>/runs/<lib>/<prefix>_clustering/qc/summary.json` and summarize read pass rate, soft/strict clones, Top-50% barcode usability, single-AA coverage, and notable QC diagnostics (and link `qc/qc_report.html`).
+6. **Post-Run Slack Summary to `#ngs_sequencing`:**
+   - Pull the small `qc/{summary.json,qc_report.html}` files locally (since cluster compute nodes lack outbound HTTPS).
+   - Run `subassembly-lite notify-slack <local_stage> --run-label <RUN_ID> --cluster-path <cluster_out_dir>` in default **dry-run preview** mode (messages include `@channel` / `<!channel>` by default; pass `--no-channel-mention` to suppress).
+   - Show the user the exact drafted summary and compiled QC PDF attachment; post with `--send` **only after explicit user confirmation** (see [docs/slack_notifications.md](docs/slack_notifications.md)).
 
 ## 7. Critical Invariants & Gotchas (Read Before Editing Code)
 

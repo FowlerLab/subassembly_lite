@@ -595,3 +595,170 @@ def test_probe_multipeak_and_flank_barcode_refinement(tmp_path: Path):
     assert rep["barcodes"][0]["length"] == 16
     assert rep["barcodes"][0]["motif"] == "NNNNNNNNNNNNNNNN"
     assert rep["barcodes"][0]["source"] == "flank_refined"
+
+
+def test_slack_token_resolution_summary_pdf_and_mocked_upload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Verify subassembly-lite notify-slack token resolution, <!channel> default, QC PDF build, and mocked upload."""
+    import base64
+    import io
+    import json
+    import urllib.request
+    from click.testing import CliRunner
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from subassembly_lite.cli import main
+    from subassembly_lite.slack import (
+        DEFAULT_CHANNEL,
+        build_subassembly_qc_pdf,
+        build_subassembly_slack_message,
+        post_subassembly_slack,
+        resolve_slack_channel,
+        resolve_slack_token,
+    )
+
+    for k in (
+        "SUBASSEMBLY_SLACK_BOT_TOKEN",
+        "SEQTOSCORE_SLACK_BOT_TOKEN",
+        "SLACK_BOT_TOKEN",
+        "SUBASSEMBLY_SLACK_TOKEN_FILE",
+        "SEQTOSCORE_SLACK_TOKEN_FILE",
+        "SUBASSEMBLY_SLACK_CHANNEL",
+        "SEQTOSCORE_SLACK_CHANNEL",
+    ):
+        monkeypatch.delenv(k, raising=False)
+
+    cfg_dir = tmp_path / "cfg"
+    assert resolve_slack_token(config_dirs=(cfg_dir,)) is None
+    assert resolve_slack_channel(config_dirs=(cfg_dir,)) == DEFAULT_CHANNEL
+
+    cfg_dir.mkdir()
+    (cfg_dir / "slack_bot_token").write_text("xoxb-from-file\n", encoding="utf-8")
+    (cfg_dir / "slack_channel").write_text("C0123456789\n", encoding="utf-8")
+    assert resolve_slack_token(config_dirs=(cfg_dir,)) == "xoxb-from-file"
+    assert resolve_slack_channel(config_dirs=(cfg_dir,)) == "C0123456789"
+
+    monkeypatch.setenv("SUBASSEMBLY_SLACK_BOT_TOKEN", "xoxb-from-env")
+    assert resolve_slack_token(config_dirs=(cfg_dir,)) == "xoxb-from-env"
+    assert resolve_slack_token("xoxb-explicit", config_dirs=(cfg_dir,)) == "xoxb-explicit"
+
+    # Build a synthetic library output with qc/summary.json + qc/qc_report.html
+    qc_dir = tmp_path / "runs" / "EGFR_SB1" / "reads_clustering" / "qc"
+    qc_dir.mkdir(parents=True)
+    (qc_dir / "summary.json").write_text(
+        json.dumps({
+            "title": "20261218_EGFR_SB1_abundance",
+            "fastq": "reads.bam",
+            "cluster_mode": "uptag",
+            "reads": {"total": 2_000_000, "passing": 1_750_000, "pass_rate": 0.875},
+            "clusters": {
+                "soft_filtered": 185_000,
+                "strict_filtered": 162_000,
+                "total_final_clusters": 210_000,
+                "nonunique_up_fraction": 0.04,
+                "single_aa_substitution_clones": 94_000,
+                "distinct_aa_substitutions_covered": 4_120,
+                "orf_aa_length": 250,
+            },
+            "barcode_frequency": {
+                "top_50_pct": {"n_barcodes": 90_000, "usable_soft_n": 81_000, "usable_soft_fraction": 0.90},
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    fig, ax = plt.subplots(figsize=(3, 2))
+    ax.bar(["clean", "dom"], [80, 10])
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=72)
+    plt.close(fig)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    (qc_dir / "qc_report.html").write_text(
+        f'<html><body><div class="card"><h3>bcFrequencyUsability</h3>'
+        f'<img src="data:image/png;base64,{b64}" alt="bcFrequencyUsability"></div></body></html>',
+        encoding="utf-8",
+    )
+
+    # 1. Summary formatting includes <!channel> by default and supports opting out
+    msg, libs = build_subassembly_slack_message([tmp_path / "runs"], run_label="20261218_PacBio")
+    assert len(libs) == 1
+    assert msg.startswith("<!channel> ")
+    assert "20261218_EGFR_SB1_abundance" in msg
+    assert "185,000" in msg
+    assert "90.0%" in msg
+
+    msg_quiet, _ = build_subassembly_slack_message(
+        [tmp_path / "runs"], run_label="20261218_PacBio", mention_channel=False
+    )
+    assert "<!channel>" not in msg_quiet
+
+    # 2. Pure-Matplotlib QC PDF creation
+    out_pdf = tmp_path / "sub_qc.pdf"
+    built = build_subassembly_qc_pdf([tmp_path / "runs"], out_pdf, run_label="20261218_PacBio")
+    assert built == out_pdf
+    assert out_pdf.is_file() and out_pdf.read_bytes().startswith(b"%PDF-")
+
+    # 3. CLI dry-run preview (default includes <!channel>; --no-channel-mention omits it)
+    runner = CliRunner()
+    r_dry = runner.invoke(
+        main,
+        ["notify-slack", str(tmp_path / "runs"), "--run-label", "20261218_PacBio", "--qc-pdf-out", str(out_pdf)],
+    )
+    assert r_dry.exit_code == 0, r_dry.output
+    dry_data = json.loads(r_dry.output)
+    assert dry_data["dry_run"] is True
+    assert dry_data["message"].startswith("<!channel> ")
+    assert str(out_pdf) in dry_data["attachments"]
+
+    r_quiet = runner.invoke(
+        main,
+        ["notify-slack", str(tmp_path / "runs"), "--no-qc-pdf", "--no-channel-mention"],
+    )
+    assert r_quiet.exit_code == 0, r_quiet.output
+    assert "<!channel>" not in json.loads(r_quiet.output)["message"]
+
+    # 4. Mocked Slack v2 upload + chat.postMessage
+    calls: list[tuple[str, bytes | None]] = []
+
+    class _FakeResp:
+        def __init__(self, body: dict | str, status: int = 200):
+            self._raw = (json.dumps(body) if isinstance(body, dict) else body).encode("utf-8")
+            self.status = status
+        def read(self):
+            return self._raw
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=30.0):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        calls.append((url, getattr(req, "data", None)))
+        if "conversations.list" in url:
+            return _FakeResp({"ok": True, "channels": [{"id": "C999999999", "name": "ngs_sequencing"}]})
+        if "chat.postMessage" in url:
+            return _FakeResp({"ok": True, "ts": "1700000000.000200"})
+        if "files.getUploadURLExternal" in url:
+            return _FakeResp({"ok": True, "upload_url": "https://files.slack.com/upload/v1/sub", "file_id": "F67890"})
+        if "files.slack.com/upload" in url:
+            return _FakeResp("OK", status=200)
+        if "files.completeUploadExternal" in url:
+            return _FakeResp({"ok": True, "files": [{"id": "F67890"}]})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    res = post_subassembly_slack(
+        [tmp_path / "runs"],
+        token="xoxb-fake-token",
+        channel="#ngs_sequencing",
+        run_label="20261218_PacBio",
+        qc_pdf_path=out_pdf,
+        dry_run=False,
+    )
+    assert res["dry_run"] is False
+    assert res["channel_id"] == "C999999999"
+    assert res["ts"] == "1700000000.000200"
+    assert len(res["attachments"]) == 1 and res["attachments"][0]["ok"] is True
+    post_payloads = [json.loads(data.decode("utf-8")) for url, data in calls if "chat.postMessage" in url and data]
+    assert post_payloads and post_payloads[0]["text"].startswith("<!channel> ")

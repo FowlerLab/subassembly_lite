@@ -95,7 +95,8 @@ uv run subassembly-lite inspect pacybara_parameters.txt --fastq my_reads.fastq.g
 ## Documentation
 
 - **[User Guide & CLI Reference](docs/usage.md)** — Input formats (`sample_sheet.csv`, `pacybara_parameters.txt`), full-gene ORF vs. mutagenized-tile coordinates, all CLI flags, output CSV schemas, and troubleshooting.
-- **[HPC Cluster Guide (UW GS SGE)](docs/cluster.md)** — Running single libraries or full Revio flowcells via SGE array jobs, shared cluster directory conventions (`raw_data/`, `pipeline_outputs/`), SSH `ControlMaster` agentic workflow, and downstream handoff to [`seqtoscore`](https://github.com/FowlerLab/seqtoscore).
+- **[HPC Cluster Guide (UW GS SGE)](docs/cluster.md)** — Running single libraries or full Revio flowcells via SGE array jobs, shared cluster directory conventions (`raw_data/pacbio/`, `pipeline_outputs/`), SSH `ControlMaster` agentic workflow, and downstream handoff to [`seqtoscore`](https://github.com/FowlerLab/seqtoscore).
+- **[Slack Notifications (`#ngs_sequencing`)](docs/slack_notifications.md)** — Posting run summaries (`@channel`) + native multi-page QC PDFs via the shared Fowler Lab Slack Bot token (`subassembly-lite notify-slack`).
 - **[Architecture & Algorithms](docs/architecture.md)** — How barcodes and ORFs are extracted, exact pigeonhole barcode graph, $O(N)$ clustering, HGVS translation, and differences vs. original Pacybara.
 - **[Benchmarks & Validation](docs/benchmarks.md)** — Reproducible validation against 4 published PacBio datasets, per-stage timings, and verification of the legacy Pacybara `+(L − 1)` deletion bug.
 - **[AI Agent Guide (`AGENTS.md`)](AGENTS.md)** — Local and SGE cluster (SSH `ControlMaster` + Duo 2FA) playbooks for AI coding assistants (Antigravity, Claude Code, Codex, Cursor, etc.).
