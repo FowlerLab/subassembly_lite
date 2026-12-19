@@ -1,6 +1,6 @@
 # subassembly_lite
 
-A fast, cross-platform, single-command re-implementation of [Pacybara](https://github.com/rothlab/pacybara) (Weile et al., *Bioinformatics* 2024, [PMC9980134](https://pmc.ncbi.nlm.nih.gov/articles/PMC9980134/)) for long-read PacBio HiFi / Revio barcode-to-genotype subassembly on **laptops, desktops, or an SGE HPC cluster** — with **zero Conda, zero Docker, zero `samtools`, and zero R dependencies**. Built as the upstream sibling of [`seqtoscore`](https://github.com/FowlerLab/seqtoscore).
+A fast, cross-platform, single-command re-implementation of [Pacybara](https://github.com/rothlab/pacybara) (Weile et al., *Bioinformatics* 2024, [PMC9980134](https://pmc.ncbi.nlm.nih.gov/articles/PMC9980134/)) for long-read PacBio HiFi / Revio barcode-to-genotype subassembly on **laptops, desktops, or an SGE HPC cluster** — with **zero Conda, zero Docker, zero `samtools`, and zero R dependencies**. Built as the PacBio long-read sibling of [`bclconvert`](https://github.com/FowlerLab/bclconvert) (Illumina demux) and [`seqtoscore`](https://github.com/FowlerLab/seqtoscore) (short-read barcode counting & variant scoring).
 
 ## Benchmarks (Apple M4, 10 cores, 32 GB RAM)
 

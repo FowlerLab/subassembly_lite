@@ -4,9 +4,9 @@ This file provides concise, practical instructions for AI agents (Antigravity, C
 
 ## 1. What This Repo Does
 
-`subassembly_lite` is a fast, cross-platform Python + C/C++ wheel re-implementation of **Pacybara** (long-read PacBio HiFi / Revio barcode-to-genotype subassembly), built as the upstream sibling of [`seqtoscore`](https://github.com/FowlerLab/seqtoscore). It replaces the legacy HPC/SLURM + R + `bowtie2`/`samtools`/`muscle` pipeline so a biologist can map 3–10M PacBio Revio reads to barcode-variant tables in 5–20 minutes on a laptop (<5 GB RAM) — or fan out an entire flowcell in parallel on an SGE HPC cluster with zero code changes.
+`subassembly_lite` is a fast, cross-platform Python + C/C++ wheel re-implementation of **Pacybara** (long-read PacBio HiFi / Revio barcode-to-genotype subassembly), built as the PacBio long-read sibling of [`bclconvert`](https://github.com/FowlerLab/bclconvert) and [`seqtoscore`](https://github.com/FowlerLab/seqtoscore). It replaces the legacy HPC/SLURM + R + `bowtie2`/`samtools`/`muscle` pipeline so a biologist can map 3–10M PacBio Revio reads to barcode-variant tables in 5–20 minutes on a laptop (<5 GB RAM) — or fan out an entire flowcell in parallel on an SGE HPC cluster with zero code changes.
 
-- **Scope:** Pacybara long-read subassembly **only** (use [`seqtoscore`](https://github.com/FowlerLab/seqtoscore) for downstream Illumina short-read barcode counting and variant scoring).
+- **Scope:** Pacybara long-read subassembly **only** (use [`bclconvert`](https://github.com/FowlerLab/bclconvert) for Illumina BCL demultiplexing and [`seqtoscore`](https://github.com/FowlerLab/seqtoscore) for downstream short-read barcode counting and variant scoring).
 - **Zero external CLI dependencies:** Do **not** introduce shell calls to `minimap2`, `samtools`, `bowtie2`, `seqret`, `muscle`, `Rscript`, Conda, or Docker. Everything must run inside `uv` via pure Python + PyPI wheels (`mappy`, `rapidfuzz`, `numpy`, `isal`, `matplotlib`, `pyyaml`, `click`).
 
 ## Cluster & Filesystem Safety Rules (Strict)
@@ -148,16 +148,16 @@ No pipeline code changes are required to run `subassembly_lite` on a headless Li
 
 1. **User authenticates once in their own terminal** (`ssh -MNf gs`).
 2. **Agent inspects `raw_data/pacbio/<run_id>/` read-only** (checking for any dataset-local `AGENTS.md` notes first, preferring `.bam` over `.fastq.gz` when both exist, and reading any `SampleSheet` / `pipeline_notes` metadata).
-3. **Agent probes each library** (via `qlogin` or a short SGE probe job) to generate `<run_out>/configs/<lib>_parameters.txt` and reviews any anomalies (isoforms, engineered backgrounds, multi-peak empty-vector/fragment reads, truncated ORFs) with the user before submitting.
-4. **Agent writes `configs_list.txt` and submits an SGE array job** (`-pe serial 8`, `-l mfree=2G` per slot [4G or `--omit-read-ids` for >8M reads], `-l h_rt=02:00:00`):
+3. **Agent probes each library** (via `qlogin` or a short SGE probe job) to generate `<run_out>/configs/<lib>_parameters.txt` and audits every probe JSON for anomalies (isoforms, engineered backgrounds, multi-peak empty-vector/fragment reads, truncated ORFs).
+4. **Mandatory Pre-Launch Confirmation Gate:** Before submitting SGE array jobs (or launching a full multi-library run), show the user a concise summary table of all libraries to be run (input file, target gene/UniProt identity & mismatches, barcode motif/position, ORF coordinates, length peaks, output workspace, SGE resources) and wait for explicit user confirmation.
+5. **Agent writes `configs_list.txt` and submits an SGE array job** (`-pe serial 8`, `-l mfree=2G` per slot [4G or `--omit-read-ids` for >8M reads], `-l h_rt=02:00:00`):
    ```bash
-   ssh gs "cd <approved_dir> && qsub -t 1-\$(wc -l < <out>/configs_list.txt) <out>/sge_jobs/run_array.sge <out>/configs_list.txt"
+   ssh -o BatchMode=yes gs "cd <approved_dir> && qsub -t 1-\$(wc -l < <out>/configs_list.txt) <out>/sge_jobs/run_array.sge <out>/configs_list.txt"
    ```
-5. **Monitor with `qstat`**, then inspect each `<out>/runs/<lib>/<prefix>_clustering/qc/summary.json` and summarize read pass rate, soft/strict clones, Top-50% barcode usability, single-AA coverage, and notable QC diagnostics (and link `qc/qc_report.html`).
-6. **Post-Run Slack Summary to `#ngs_sequencing`:**
-   - Pull the small `qc/{summary.json,qc_report.html}` files locally (since cluster compute nodes lack outbound HTTPS).
-   - Run `subassembly-lite notify-slack <local_stage> --run-label <RUN_ID> --cluster-path <cluster_out_dir>` in default **dry-run preview** mode (messages include `@channel` / `<!channel>` by default; pass `--no-channel-mention` to suppress).
-   - Show the user the exact drafted summary and compiled QC PDF attachment; post with `--send` **only after explicit user confirmation** (see [docs/slack_notifications.md](docs/slack_notifications.md)).
+6. **Monitor with `qstat`**, then inspect each `<out>/runs/<lib>/<prefix>_clustering/qc/summary.json` and summarize read pass rate, soft/strict clones, Top-50% barcode usability, single-AA coverage, and notable QC diagnostics (and link `qc/qc_report.html`).
+7. **Post-Run Slack Summary to `#ngs_sequencing` (Bot Token + QC PDF):** Check whether a Slack bot token is configured (`~/.config/fowlerlab/slack_bot_token`, `~/.config/seqtoscore/slack_bot_token`, `$SUBASSEMBLY_SLACK_BOT_TOKEN`, `$SEQTOSCORE_SLACK_BOT_TOKEN`, or `$SLACK_BOT_TOKEN`):
+   - **If configured:** Pull the small `qc/{summary.json,qc_report.html}` files locally (since cluster compute nodes lack outbound HTTPS) and run `subassembly-lite notify-slack <local_stage> --run-label <RUN_ID> --cluster-path <cluster_out_dir>` in default **dry-run preview** mode (messages include `@channel` / `<!channel>` by default; pass `--no-channel-mention` to suppress). Show the user the exact drafted summary and compiled QC PDF attachment; post with `--send` **only after explicit user confirmation** (see [docs/slack_notifications.md](docs/slack_notifications.md)).
+   - **If not configured:** Check `~/.config/fowlerlab/slack_prompted` and `~/.config/seqtoscore/slack_prompted`. If neither marker exists, prompt the user **once** with concise setup instructions from [docs/slack_notifications.md](docs/slack_notifications.md); if skipped, touch `~/.config/fowlerlab/slack_prompted`.
 
 ## 7. Critical Invariants & Gotchas (Read Before Editing Code)
 
