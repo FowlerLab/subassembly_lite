@@ -37,3 +37,8 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite notify-slack \
   --cluster-path /net/fowler/vol1/shared/pipeline_outputs/SUBASSEMBLY/20261218_PacBio \
   --send
 ```
+
+Additional options:
+- `--rsync-host <host>` — override the SSH host used in copy-pasteable `rsync -avhP <host>:<cluster_path> .` commands (default: `nexus.gs.washington.edu`, also configurable via `SUBASSEMBLY_RSYNC_HOST`, `FOWLERLAB_RSYNC_HOST`, or `~/.config/fowlerlab/rsync_host`). Automatically included whenever the output path is a cluster path (`/net/...`, `/gscratch/...`, `/projects/...`).
+- `--no-rsync` — omit the copy-pasteable `rsync` download block.
+- `--no-channel-mention` — omit the default `@channel` (`<!channel>`) prefix.
