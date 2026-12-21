@@ -8,8 +8,12 @@ human review or an AI-agent workflow (`AGENTS.md`) that produces a reproducible,
 from __future__ import annotations
 
 import datetime
+import json
 import re
+import sys
 import time
+import urllib.parse
+import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -45,6 +49,78 @@ _IDX_BASE = "ACGT"
 
 def _translate(seq: str) -> str:
     return "".join(CODON_TABLE.get(seq[i : i + 3], "X") for i in range(0, len(seq) - 2, 3))
+
+
+def fetch_mane_select_protein(
+    gene: str,
+    *,
+    species: str = "homo_sapiens",
+    timeout: float = 30.0,
+) -> dict[str, object]:
+    """Fetch the Ensembl MANE Select (or canonical) coding transcript & protein sequence via stdlib urllib.
+
+    Intended strictly for interactive `subassembly-lite probe` runs on machines with outbound HTTPS
+    (laptop or login node) — never called during offline SGE `run` / `batch` jobs.
+    """
+    sym = gene.strip()
+    if not sym:
+        raise ValueError("Gene symbol must be non-empty.")
+
+    def _get_json(url: str) -> dict[str, object]:
+        req = urllib.request.Request(
+            url,
+            headers={"Accept": "application/json", "User-Agent": "FowlerLab-subassembly-lite/0.1"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    sym_q = urllib.parse.quote(sym)
+    sp_q = urllib.parse.quote(species)
+    sym_data = _get_json(
+        f"https://rest.ensembl.org/lookup/symbol/{sp_q}/{sym_q}?expand=1;mane=1;content-type=application/json"
+    )
+    transcripts = [
+        tr
+        for tr in (sym_data.get("Transcript") or [])  # type: ignore[union-attr]
+        if isinstance(tr, dict) and tr.get("biotype") == "protein_coding" and tr.get("id")
+    ]
+    if not transcripts:
+        raise ValueError(f"No protein-coding Ensembl transcripts found for gene '{sym}' ({species}).")
+
+    def _mane_match(tr: dict[str, object]) -> tuple[bool, str]:
+        for m_item in tr.get("MANE") or []:  # type: ignore[union-attr]
+            if isinstance(m_item, dict) and str(m_item.get("type") or "") == "MANE_Select":
+                return True, str(m_item.get("refseq_match") or "")
+        return False, ""
+
+    transcripts.sort(
+        key=lambda tr: (
+            0 if _mane_match(tr)[0] else 1,
+            0 if tr.get("is_canonical") == 1 else 1,
+            -int(tr.get("length") or 0),  # type: ignore[arg-type]
+        )
+    )
+    chosen = transcripts[0]
+    enst = str(chosen["id"]).split(".")[0]
+    is_mane, refseq_tx = _mane_match(chosen)
+    seq_data = _get_json(
+        f"https://rest.ensembl.org/sequence/id/{urllib.parse.quote(enst)}?type=cds;content-type=application/json"
+    )
+    cds_seq = str(seq_data.get("seq") or "").upper()
+    prot_full = _translate(cds_seq)
+    prot_seq = prot_full.split("*", 1)[0]
+    if not prot_seq:
+        raise ValueError(f"Empty translated protein sequence for {sym} ({enst}).")
+    return {
+        "gene": sym,
+        "ensembl_transcript_id": enst,
+        "refseq_transcript_id": refseq_tx,
+        "is_mane_select": is_mane,
+        "chrom": str(chosen.get("seq_region_name") or ""),
+        "strand": int(chosen.get("strand") or 1),  # type: ignore[arg-type]
+        "protein_seq": prot_seq,
+        "cds_seq": cds_seq,
+    }
 
 
 def _load_protein_fasta(path: Path) -> str:
@@ -355,12 +431,15 @@ def _match_protein_6frame(consensus: str, target_prot: str) -> dict[str, object]
             if ov <= 0:
                 continue
             mismatches: list[str] = []
+            n_mismatches = 0
             matches = 0
             for t in range(ov):
                 if aa[a_s + t] == target_prot[p_s + t]:
                     matches += 1
-                elif len(mismatches) < 20:
-                    mismatches.append(f"{target_prot[p_s + t]}{p_s + t + 1}{aa[a_s + t]}")
+                else:
+                    n_mismatches += 1
+                    if len(mismatches) < 25:
+                        mismatches.append(f"{target_prot[p_s + t]}{p_s + t + 1}{aa[a_s + t]}")
             nt_s = frame + a_s * 3
             nt_e = frame + (a_s + ov) * 3
             has_stop_after = (a_s + ov < len(aa)) and (aa[a_s + ov] == "*")
@@ -369,7 +448,10 @@ def _match_protein_6frame(consensus: str, target_prot: str) -> dict[str, object]
                 "strand": strand,
                 "frame": frame,
                 "matches": matches,
+                "n_mismatches": n_mismatches,
                 "overlap_len": ov,
+                "target_start_1based": p_s + 1,
+                "target_end_1based": p_s + ov,
                 "target_len": len(target_prot),
                 "identity": round(matches / len(target_prot), 4),
                 "orf_start_1based": nt_s + 1,
@@ -581,8 +663,10 @@ def _write_parameters_txt(
 def probe_fastq(
     fastq_path: str | Path,
     *,
+    gene: str | None = None,
     protein_seq: str | None = None,
     protein_fasta: str | Path | None = None,
+    ref_label: str | None = None,
     scan_reads: int = 250_000,
     sample_reads: int = 1200,
     max_align: int = 800,
@@ -595,9 +679,15 @@ def probe_fastq(
     """Probe a PacBio HiFi/Revio FASTQ to discover amplicon consensus, barcodes, ORF, and Q scale."""
     t0 = time.perf_counter()
     fq = Path(fastq_path).resolve()
-    if protein_fasta is not None:
-        if protein_seq is not None:
-            raise ValueError("Specify at most one of protein_seq or protein_fasta")
+    n_ref_sources = sum(x is not None for x in (gene, protein_seq, protein_fasta))
+    if n_ref_sources > 1:
+        raise ValueError("Specify at most one of gene, protein_seq, or protein_fasta")
+
+    mane_meta: dict[str, object] | None = None
+    if gene is not None:
+        mane_meta = fetch_mane_select_protein(gene)
+        protein_seq = str(mane_meta["protein_seq"])
+    elif protein_fasta is not None:
         protein_seq = _load_protein_fasta(Path(protein_fasta))
 
     scanned, mode_len, near_cnt, reads, length_peaks, best_seed = _find_modal_reads(
@@ -741,12 +831,73 @@ def probe_fastq(
         cons_name = title or strip_read_suffix(fq.name)
         cons_path.write_text(f">{cons_name}\n{amplicon_with_bc}\n", encoding="utf-8")
 
+    # Build structured canonical / MANE Select check against the consensus ORF
+    canonical_check: dict[str, object] | None = None
+    canonical_prov_line: str | None = None
+    if protein_seq and match:
+        n_mm = int(match.get("n_mismatches", len(match.get("mismatches_sample") or [])))  # type: ignore[arg-type]
+        ov_len = int(match["overlap_len"])  # type: ignore[arg-type]
+        tgt_len = int(match["target_len"])  # type: ignore[arg-type]
+        t_start = int(match.get("target_start_1based", 1))  # type: ignore[arg-type]
+        t_end = int(match.get("target_end_1based", ov_len))  # type: ignore[arg-type]
+        trunc_n = t_start - 1
+        trunc_c = max(0, tgt_len - t_end)
+        mm_labels = list(match.get("mismatches_sample") or [])  # type: ignore[arg-type]
+        if mane_meta:
+            enst_id = str(mane_meta.get("ensembl_transcript_id") or "")
+            rs_id = str(mane_meta.get("refseq_transcript_id") or "")
+            is_ms = bool(mane_meta.get("is_mane_select"))
+            r_lbl = (
+                f"{'MANE Select' if is_ms else 'Ensembl canonical'} {enst_id}"
+                + (f" / {rs_id}" if rs_id else "")
+            )
+        else:
+            enst_id = ""
+            rs_id = ""
+            is_ms = False
+            r_lbl = ref_label or (Path(protein_fasta).name if protein_fasta else "supplied reference protein")
+
+        status = "PASS" if (n_mm == 0 and trunc_n == 0 and trunc_c == 0) else "MISMATCH"
+        canonical_check = {
+            "status": status,
+            "reference_label": r_lbl,
+            "ensembl_transcript_id": enst_id,
+            "refseq_transcript_id": rs_id,
+            "is_mane_select": is_ms,
+            "matches": int(match["matches"]),  # type: ignore[arg-type]
+            "target_len": tgt_len,
+            "overlap_len": ov_len,
+            "n_mismatches": n_mm,
+            "mismatch_labels": mm_labels,
+            "truncated_n_term_aa": trunc_n,
+            "truncated_c_term_aa": trunc_c,
+        }
+        if status == "MISMATCH":
+            diff_parts: list[str] = []
+            if mm_labels:
+                diff_parts.append(f"diffs={','.join(mm_labels[:10])}")
+            if trunc_n or trunc_c:
+                diff_parts.append(f"truncation=N-{trunc_n}aa/C-{trunc_c}aa")
+            diff_summary = " | ".join(diff_parts) or "mismatch"
+            canonical_prov_line = (
+                f"MANE_SELECT_CHECK=MISMATCH | ref={r_lbl} | {diff_summary} "
+                f"| identity={match['matches']}/{tgt_len}"
+            )
+            sys.stderr.write(
+                f"[WARNING] Consensus ORF differs from {r_lbl}: "
+                f"{n_mm} AA mismatch(es) {mm_labels[:10]}"
+                + (f", truncation N-{trunc_n}/C-{trunc_c} aa" if (trunc_n or trunc_c) else "")
+                + f" ({match['matches']}/{tgt_len} exact). Verify plasmid sequence before running SGE subassembly.\n"
+            )
+        else:
+            canonical_prov_line = f"MANE_SELECT_CHECK=PASS | ref={r_lbl} | identity={match['matches']}/{tgt_len}"
+
     params_written: str | None = None
     if write_parameters is not None:
         if not final_bcs:
             raise ValueError("Cannot write parameter file: no barcode motif detected")
         if not match:
-            raise ValueError("Cannot write parameter file: provide --protein-seq or --protein-fasta to locate ORF")
+            raise ValueError("Cannot write parameter file: provide --gene, --protein-seq, or --protein-fasta to locate ORF")
         # If dual-tag barcodes have slightly different inferred motifs of same length, unify to common motif
         if len(final_bcs) == 2 and final_bcs[0]["motif"] != final_bcs[1]["motif"]:
             if final_bcs[0]["length"] != final_bcs[1]["length"]:
@@ -764,6 +915,8 @@ def probe_fastq(
             f"Protein match: {match['matches']}/{match['target_len']} aa ({float(match['identity'])*100:.2f}% identity), stop_after={match['has_stop_after']}",
             f"Q-score scale: median read Q={med_read_q:.1f} -> MINBCQ={rec_minbcq}, MINQUAL={rec_minqual}",
         ]
+        if canonical_prov_line:
+            prov.append(canonical_prov_line)
         if mut_tile:
             prov.append(
                 f"Detected mutagenized region: AA {mut_tile['aa_start_1based']}..{mut_tile['aa_end_1based']} "
@@ -798,6 +951,7 @@ def probe_fastq(
         "recommended_barcode_motif": rec_motif,
         "recommended_cluster_mode": rec_mode,
         "orf_match": match,
+        "canonical_check": canonical_check,
         "mutagenized_tile": mut_tile,
         "top_6frame_orfs": None if match else _find_top_orfs(consensus_fwd),
         "median_read_q": round(med_read_q, 1),

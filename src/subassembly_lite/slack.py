@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shlex
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,12 +22,15 @@ from typing import Any
 
 SLACK_API_BASE = "https://slack.com/api"
 DEFAULT_CHANNEL = "#ngs_sequencing"
+DEFAULT_RSYNC_HOST = "nexus.gs.washington.edu"
+CLUSTER_PATH_PREFIXES = ("/net/", "/gscratch/", "/projects/")
 CONFIG_DIRS = (
     Path.home() / ".config" / "fowlerlab",
     Path.home() / ".config" / "seqtoscore",
 )
 TOKEN_FILENAME = "slack_bot_token"
 CHANNEL_FILENAME = "slack_channel"
+RSYNC_HOST_FILENAME = "rsync_host"
 
 
 def resolve_slack_token(
@@ -97,6 +101,50 @@ def resolve_slack_channel(
             continue
 
     return DEFAULT_CHANNEL
+
+
+def resolve_rsync_host(
+    explicit_host: str | None = None,
+    *,
+    config_dirs: tuple[Path, ...] | None = None,
+) -> str:
+    """Resolve remote SSH host for copy-pasteable rsync download commands."""
+    if explicit_host and explicit_host.strip():
+        return explicit_host.strip()
+
+    for env_key in ("SUBASSEMBLY_RSYNC_HOST", "SEQTOSCORE_RSYNC_HOST", "FOWLERLAB_RSYNC_HOST"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+
+    for cfg_dir in config_dirs if config_dirs is not None else CONFIG_DIRS:
+        try:
+            host_file = cfg_dir / RSYNC_HOST_FILENAME
+            if host_file.is_file():
+                val = host_file.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            continue
+
+    return DEFAULT_RSYNC_HOST
+
+
+def _is_cluster_path(path_str: str) -> bool:
+    return path_str.strip().startswith(CLUSTER_PATH_PREFIXES)
+
+
+def format_rsync_command(
+    remote_path: str | Path,
+    *,
+    host: str = DEFAULT_RSYNC_HOST,
+) -> str | None:
+    """Format a copy-pasteable `rsync -avhP` command pulling a remote directory into `.`."""
+    p = str(remote_path).strip().rstrip("/")
+    h = host.strip()
+    if not p or not h:
+        return None
+    return f"rsync -avhP {shlex.quote(f'{h}:{p}')} ."
 
 
 def slack_setup_instructions(channel: str = DEFAULT_CHANNEL) -> str:
@@ -300,6 +348,13 @@ def _load_library_metrics(summary_path: Path) -> dict[str, Any]:
         warnings.append(f"low top-50% usability ({top50_frac * 100:.1f}%)")
     if nonunique_frac > 0.25:
         warnings.append(f"high barcode collisions ({nonunique_frac * 100:.1f}%)")
+    canon_note = str(s.get("canonical_sequence_check") or "")
+    if "MISMATCH" in canon_note:
+        warnings.append(f"MANE Select WT mismatch ({canon_note})")
+    dom_subs = s.get("dominant_substitutions") or []
+    if dom_subs:
+        dom_lbl = ", ".join(f"{d['substitution']} ({float(d['fraction_soft_clones'])*100:.0f}%)" for d in dom_subs)
+        warnings.append(f"dominant background sub vs ref ({dom_lbl})")
 
     return {
         "title": str(s.get("title") or cluster_dir.name),
@@ -329,6 +384,8 @@ def build_subassembly_slack_message(
     run_label: str | None = None,
     cluster_path: str | None = None,
     mention_channel: bool = True,
+    include_rsync: bool = True,
+    rsync_host: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Build a crisp Slack mrkdwn summary across one or more `subassembly_lite` library outputs."""
     summary_paths = _discover_qc_summaries(paths)
@@ -340,6 +397,8 @@ def build_subassembly_slack_message(
     tot_soft = sum(m["soft_filtered"] for m in libs)
     overall_pass_pct = (100.0 * tot_pass / tot_reads) if tot_reads > 0 else 0.0
     mention_prefix = "<!channel> " if mention_channel else ""
+    explicit_host = bool(rsync_host and rsync_host.strip())
+    eff_host = resolve_rsync_host(rsync_host)
 
     lines = [
         f"{mention_prefix}:test_tube: *subassembly-lite Run Summary — `{header_label}`*",
@@ -367,11 +426,26 @@ def build_subassembly_slack_message(
 
     lines.append("")
     if cluster_path:
-        lines.append(f"Outputs: `{cluster_path}`")
+        eff_output_path = cluster_path
     elif len(libs) == 1:
-        lines.append(f"Outputs: `{libs[0]['cluster_dir']}`")
+        eff_output_path = libs[0]["cluster_dir"]
     else:
-        lines.append(f"Outputs: `{Path(paths[0]).resolve()}`")
+        eff_output_path = str(Path(paths[0]).resolve())
+
+    lines.append(f"Outputs: `{eff_output_path}`")
+    rsync_cmd = (
+        format_rsync_command(eff_output_path, host=eff_host)
+        if include_rsync and (explicit_host or _is_cluster_path(eff_output_path))
+        else None
+    )
+    if rsync_cmd:
+        lines.append("```")
+        lines.append(rsync_cmd)
+        lines.append("```")
+        if "@" not in eff_host:
+            lines.append(
+                f"_Tip: prefix `<netid>@` before `{eff_host}` if your local username differs from your UW NetID._"
+            )
 
     return "\n".join(lines).strip(), libs
 
@@ -508,6 +582,8 @@ def post_subassembly_slack(
     qc_pdf_path: Path | None = None,
     extra_attachments: list[Path] | None = None,
     mention_channel: bool = True,
+    include_rsync: bool = True,
+    rsync_host: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Preview (dry_run=True) or post subassembly-lite summary + native QC PDF to #ngs_sequencing."""
@@ -516,6 +592,8 @@ def post_subassembly_slack(
         run_label=run_label,
         cluster_path=cluster_path,
         mention_channel=mention_channel,
+        include_rsync=include_rsync,
+        rsync_host=rsync_host,
     )
 
     attachments: list[Path] = []

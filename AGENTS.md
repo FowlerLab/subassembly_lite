@@ -92,18 +92,27 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite notify-slack \
 
 When a user has a raw PacBio HiFi/Revio `.fastq.gz`, `.fastq`, or `.bam` (unaligned `.hifi_reads.bam` or aligned `.bam`) and a **gene name** (no `parameters.txt`, SnapGene map, or sample sheet yet), use this workflow to produce a **reproducible, human-auditable `pacybara_parameters.txt`** artifact without modifying the core pipeline:
 
-1. **Retrieve the canonical protein sequence** for the user's gene & organism (e.g., via UniProt reviewed Swiss-Prot entry, Ensembl, or a user-supplied FASTA). If multiple splice isoforms exist, start with the canonical isoform and verify identity against the reads in Step 2.
-2. **Run the offline read-only probe** (~10–25 seconds on a full Revio FASTQ):
+1. **Use Ensembl MANE Select as the reference sequence** (what Fowler Lab libraries are designed for). On any machine with internet access (laptop or login node), pass `--gene <SYMBOL>` directly to `probe` so it auto-fetches MANE Select (`ENST…` / `NM_…`) and audits the consensus ORF. On offline cluster compute nodes (`qlogin`/SGE), fetch the MANE Select protein locally and pass `--protein-seq` / `--protein-fasta` alongside `--ref-label "MANE Select ENST... / NM_..."`.
+2. **Run the read-only probe** (~10–25 seconds on a full Revio FASTQ):
    ```bash
+   # Online (auto-fetches Ensembl MANE Select):
    uv run subassembly-lite probe reads.fastq.gz \
-     --protein-seq "<CANONICAL_AA_SEQ>" \
+     --gene <GENE_SYMBOL> \
+     --title <LIBRARY_TITLE> \
+     --workspace <OUTPUT_DIR> \
+     --write-params <OUTPUT_PARAMS_TXT>
+
+   # Offline (e.g., on an SGE/qlogin compute node with no outbound HTTPS):
+   uv run subassembly-lite probe reads.fastq.gz \
+     --protein-seq "<MANE_SELECT_AA_SEQ>" \
+     --ref-label "MANE Select ENST... / NM_..." \
      --title <LIBRARY_TITLE> \
      --workspace <OUTPUT_DIR> \
      --write-params <OUTPUT_PARAMS_TXT>
    ```
-   *(If the gene name is unknown, omit `--protein-seq` first; `probe` still reconstructs the consensus, finds barcodes, and prints `top_6frame_orfs` so you can identify the gene.)*
+   *(If the gene name is unknown, omit `--gene`/`--protein-seq` first; `probe` still reconstructs the consensus, finds barcodes, and prints `top_6frame_orfs` so you can identify the gene.)*
 3. **Review the JSON output carefully before running the pipeline:**
-   - **Protein identity (`orf_match.identity`):** Expect `1.0` (100%). If `< 1.0`, inspect `mismatches_sample` and `overlap_len` vs. `target_len` — this reveals a different splice isoform, truncated domain construct, or engineered WT background mutation! Resolve or confirm with the user before proceeding.
+   - **MANE Select WT sequence audit (`canonical_check`):** Expect `status == "PASS"` (`100%` identity, 0 mismatches, 0 truncations). If `status == "MISMATCH"`, `probe` emits a stderr `[WARNING]` and embeds `# MANE_SELECT_CHECK=MISMATCH ...` into `parameters.txt` (which offline `subassembly-lite run` carries straight into `qc/summary.json` and `qc_report.html` without any network calls!). Inspect `mismatch_labels` (e.g., plasmid background mutations like ETV6 `D311E`) and `truncated_n_term_aa` / `truncated_c_term_aa` and confirm with the user **before** launching SGE jobs.
    - **N-/C-terminal fusions (`aa_before`, `aa_after`, `has_stop_after`):** `probe` aligns strictly to the target protein and strips linkers/tags (e.g., HaloTag, MS2, 3×FLAG, `GSGGS` linkers). It automatically adds `+3 bp` to `ORFEND` if a stop codon immediately follows (`has_stop_after: true`) and excludes it for C-terminal fusions (`has_stop_after: false`). Confirm with the user if they want the fusion tag excluded (standard).
    - **Barcodes (`barcodes`):** Verify count (1 = `uptag`, 2 = `virtual`), length, entropy (`~1.7–2.0` for `N`, `~0.95–1.0` for `S`/`W`), and inferred IUPAC motif (`NNNN...` vs. `SWSW...`).
    - **Full-gene ORF vs. mutagenized tile (`mutagenized_tile`):** `probe` reports the exact AA range with elevated mutation rate (e.g., `AA 1–299` on an N-terminal tile vs. `AA 1–484` full-ORF). Confirm whether the user wants `ORFSTART..ORFEND` kept at the full gene ORF (recommended, matches Simon et al. IGVF maps) or restricted to the tile.

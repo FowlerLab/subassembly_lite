@@ -687,11 +687,34 @@ def test_slack_token_resolution_summary_pdf_and_mocked_upload(tmp_path: Path, mo
     assert "20261218_EGFR_SB1_abundance" in msg
     assert "185,000" in msg
     assert "90.0%" in msg
+    assert "rsync -avhP" not in msg
 
     msg_quiet, _ = build_subassembly_slack_message(
         [tmp_path / "runs"], run_label="20261218_PacBio", mention_channel=False
     )
     assert "<!channel>" not in msg_quiet
+
+    # Cluster paths automatically include copy-pasteable rsync incantation
+    cpath = "/net/fowler/vol1/shared/pipeline_outputs/SUBASSEMBLY/20261218_PacBio"
+    msg_cluster, _ = build_subassembly_slack_message(
+        [tmp_path / "runs"], run_label="20261218_PacBio", cluster_path=cpath
+    )
+    assert f"rsync -avhP nexus.gs.washington.edu:{cpath} ." in msg_cluster
+    assert "<netid>@" in msg_cluster
+
+    msg_no_rsync, _ = build_subassembly_slack_message(
+        [tmp_path / "runs"], run_label="20261218_PacBio", cluster_path=cpath, include_rsync=False
+    )
+    assert "rsync -avhP" not in msg_no_rsync
+
+    msg_custom_host, _ = build_subassembly_slack_message(
+        [tmp_path / "runs"],
+        run_label="20261218_PacBio",
+        cluster_path=cpath,
+        rsync_host="dfowler@nexus.gs.washington.edu",
+    )
+    assert f"rsync -avhP dfowler@nexus.gs.washington.edu:{cpath} ." in msg_custom_host
+    assert "<netid>@" not in msg_custom_host
 
     # 2. Pure-Matplotlib QC PDF creation
     out_pdf = tmp_path / "sub_qc.pdf"
@@ -762,3 +785,126 @@ def test_slack_token_resolution_summary_pdf_and_mocked_upload(tmp_path: Path, mo
     assert len(res["attachments"]) == 1 and res["attachments"][0]["ok"] is True
     post_payloads = [json.loads(data.decode("utf-8")) for url, data in calls if "chat.postMessage" in url and data]
     assert post_payloads and post_payloads[0]["text"].startswith("<!channel> ")
+
+
+def test_probe_mane_select_mismatch_propagation_and_dominant_sub_qc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify `probe --gene` MANE Select mismatch detection, parameter-file propagation, and offline SGE QC banners."""
+    import json
+    import urllib.request
+    from subassembly_lite.config import parse_parameter_file
+    from subassembly_lite.probe import fetch_mane_select_protein, probe_fastq
+    from subassembly_lite.translate import _translate_dna
+
+    amp, orf_s, orf_e, bc = _make_synthetic_amplicon()
+    # Keep single barcode
+    p1 = amp.find(bc)
+    p2 = amp.find(bc, p1 + len(bc))
+    amp = amp[:p2] + "ACGTACGTACGTACGT" + amp[p2 + len(bc) :]
+    orf_dna = amp[orf_s - 1 : orf_e]
+    construct_prot = _translate_dna(orf_dna).rstrip("*")
+
+    # Build a synthetic MANE Select CDS that differs from the plasmid at codon 6 (e.g., canonical != construct)
+    c6_dna = orf_dna[15:18]
+    c6_aa = _translate_dna(c6_dna)
+    alt_codon = "GAC" if c6_aa != "D" else "GAA"
+    mane_cds = orf_dna[:15] + alt_codon + orf_dna[18:]
+    mane_prot = _translate_dna(mane_cds).rstrip("*")
+    expected_diff = f"{mane_prot[5]}6{construct_prot[5]}"
+    assert mane_prot[5] != construct_prot[5]
+
+    class _FakeResp:
+        def __init__(self, obj: dict):
+            self._raw = json.dumps(obj).encode("utf-8")
+        def read(self):
+            return self._raw
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=30.0):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "/lookup/symbol/" in url:
+            return _FakeResp(
+                {
+                    "Transcript": [
+                        {
+                            "id": "ENST00000396373",
+                            "biotype": "protein_coding",
+                            "is_canonical": 1,
+                            "length": 6144,
+                            "seq_region_name": "12",
+                            "strand": 1,
+                            "MANE": [{"type": "MANE_Select", "refseq_match": "NM_001987.5"}],
+                        }
+                    ]
+                }
+            )
+        if "/sequence/id/ENST00000396373" in url:
+            return _FakeResp({"seq": mane_cds})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    mane_info = fetch_mane_select_protein("ETV6")
+    assert mane_info["ensembl_transcript_id"] == "ENST00000396373"
+    assert mane_info["refseq_transcript_id"] == "NM_001987.5"
+    assert mane_info["is_mane_select"] is True
+    assert mane_info["protein_seq"] == mane_prot
+
+    # Generate 60 synthetic reads carrying the plasmid (construct_prot) sequence
+    rng = random.Random(99)
+    fq = tmp_path / "etv6_like.fastq.gz"
+    with gzip.open(fq, "wt", encoding="ascii") as fh:
+        for i in range(60):
+            bc_val = "".join(rng.choice("ACGT") for _ in range(16))
+            read = amp[:p1] + bc_val + amp[p1 + 16 :]
+            fh.write(f"@r{i}\n{read}\n+\n{'I' * len(read)}\n")
+
+    params_out = tmp_path / "etv6_params.txt"
+    rep = probe_fastq(
+        fq,
+        gene="ETV6",
+        sample_reads=60,
+        max_align=60,
+        write_parameters=params_out,
+        title="ETV6_test",
+        workspace=tmp_path / "ws",
+    )
+    cc = rep["canonical_check"]
+    assert cc["status"] == "MISMATCH"
+    assert cc["ensembl_transcript_id"] == "ENST00000396373"
+    assert cc["refseq_transcript_id"] == "NM_001987.5"
+    assert cc["n_mismatches"] == 1
+    assert cc["mismatch_labels"] == [expected_diff]
+
+    # Verify offline parameter-file parsing propagates the MANE_SELECT_CHECK note without network access
+    cfg = parse_parameter_file(params_out)
+    assert "MANE_SELECT_CHECK=MISMATCH" in cfg.canonical_check_note
+    assert expected_diff in cfg.canonical_check_note
+
+    # Now verify 100%-offline run_library + QC propagates banner AND catches dominant >50% background sub
+    # Create a FASTQ where 12 barcodes (3 reads each) all carry a fixed mutation vs cfg.orf_seq
+    fq_dom = tmp_path / "dom_sub.fastq.gz"
+    alt_base = "A" if amp[orf_s - 1 + 9] != "A" else "G"  # codon 4
+    with gzip.open(fq_dom, "wt", encoding="ascii") as fh:
+        for bi in range(12):
+            bc_val = f"{'ACGT'[bi % 4]}{'TGCA'[(bi // 4) % 4]}" + "".join(rng.choice("ACGT") for _ in range(14))
+            read = amp[:p1] + bc_val + amp[p1 + 16 :]
+            read = read[: orf_s - 1 + 9] + alt_base + read[orf_s - 1 + 10 :]
+            for rj in range(3):
+                fh.write(f"@b{bi}_r{rj}\n{read}\n+\n{'I' * len(read)}\n")
+
+    cfg_dom = parse_parameter_file(params_out, fastq_override=fq_dom, workspace_override=tmp_path / "ws_dom")
+    # Ensure ZERO network calls happen during run_library!
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Offline run must not call network")))
+    summary = run_library(cfg_dom, workers=1, skip_qc=False, log_fn=lambda *_: None)
+    assert "MANE_SELECT_CHECK=MISMATCH" in str(summary["canonical_sequence_check"])
+    assert len(summary["dominant_substitutions"]) == 1
+    assert summary["dominant_substitutions"][0]["fraction_soft_clones"] == 1.0
+
+    html_txt = (tmp_path / "ws_dom" / "dom_sub_clustering" / "qc" / "qc_report.html").read_text(encoding="utf-8")
+    assert "banner-warn" in html_txt
+    assert expected_diff in html_txt
+    assert "Dominant Background Substitution" in html_txt

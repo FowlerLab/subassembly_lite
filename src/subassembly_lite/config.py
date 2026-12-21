@@ -74,6 +74,7 @@ class RunConfig:
     softfilter_min_ratio: float = 0.666
     auto_qual: bool = False
     full_amplicon: bool = False
+    canonical_check_note: str = ""
 
     def __post_init__(self) -> None:
         if self.cluster_mode not in CLUSTER_MODES:
@@ -233,6 +234,13 @@ def parse_parameter_file(
         else _expand_path(args["WORKSPACE"], Path.cwd())
     )
 
+    canonical_check_note = ""
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("#") and "MANE_SELECT_CHECK=" in stripped:
+            canonical_check_note = stripped.lstrip("#").strip()
+            break
+
     return RunConfig(
         title=args.get("TITLE", path.stem),
         infastq=infastq,
@@ -250,6 +258,7 @@ def parse_parameter_file(
         min_qual=int(args.get("MINQUAL", 27)),
         cluster_mode=(cluster_mode_override or args.get("CLUSTERMODE", "uptag")).lower(),
         auto_qual=auto_qual,
+        canonical_check_note=canonical_check_note,
     )
 
 

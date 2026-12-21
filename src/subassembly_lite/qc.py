@@ -575,6 +575,29 @@ def generate_qc_outputs(
                 ax.text(c, r, f"{sub[r, c]*100:.0f}%", ha="center", va="center", fontsize=6)
         _save_fig(fig, plt, qc_dir / f"barcodeBias_{slot_i}.pdf", pngs, f"barcodeBias_{slot_i}")
 
+    # Offline construct-integrity QC (100% local, zero network calls on SGE compute nodes):
+    # Flag any AA substitution occurring in >50% of soft-filtered clones (indicates plasmid background
+    # mutation disagreeing with the WT reference sequence in parameters.txt).
+    dominant_subs: list[dict[str, object]] = []
+    n_soft_total = len(soft_filtered)
+    if n_soft_total >= 10:
+        sub_counter: Counter[str] = Counter()
+        for tc in soft_filtered:
+            if tc.aa_changes in ("WT", "silent", ""):
+                continue
+            seen_in_clone: set[str] = set()
+            for tok in tc.aa_changes.split("|"):
+                if _AA_SUB_RE.match(tok):
+                    seen_in_clone.add(tok)
+            for tok in seen_in_clone:
+                sub_counter[tok] += 1
+        for sub_tok, cnt in sub_counter.most_common(5):
+            frac = cnt / n_soft_total
+            if frac >= 0.50:
+                dominant_subs.append(
+                    {"substitution": sub_tok, "n_clones": cnt, "fraction_soft_clones": round(frac, 4)}
+                )
+
     # Build summary stats & HTML report
     n_nonunique_up = len({tc.up_barcode for tc in translated if tc.up_tag_collision == "collision"})
     n_unique_up = len({tc.up_barcode for tc in translated})
@@ -582,6 +605,8 @@ def generate_qc_outputs(
         "title": cfg.title,
         "fastq": str(cfg.infastq),
         "cluster_mode": cfg.cluster_mode,
+        "canonical_sequence_check": cfg.canonical_check_note or None,
+        "dominant_substitutions": dominant_subs,
         "parameters": {
             "barcode": cfg.barcode,
             "orf_start": cfg.orf_start,
@@ -639,6 +664,28 @@ def generate_qc_outputs(
         f'<img src="data:image/png;base64,{v}" alt="{html.escape(k)}"></div>'
         for k, v in pngs.items()
     )
+    banners: list[str] = []
+    if cfg.canonical_check_note:
+        if "MISMATCH" in cfg.canonical_check_note:
+            banners.append(
+                f'<div class="banner-warn"><strong>WARNING — Construct vs. Canonical / MANE Select Mismatch:</strong> '
+                f'<code>{html.escape(cfg.canonical_check_note)}</code></div>'
+            )
+        else:
+            banners.append(
+                f'<div class="banner-ok"><strong>Canonical / MANE Select Check:</strong> '
+                f'<code>{html.escape(cfg.canonical_check_note)}</code></div>'
+            )
+    if dominant_subs:
+        dom_str = ", ".join(
+            f"{d['substitution']} ({float(d['fraction_soft_clones'])*100:.1f}%)" for d in dominant_subs  # type: ignore[arg-type]
+        )
+        banners.append(
+            f'<div class="banner-warn"><strong>WARNING — Dominant Background Substitution(s) Detected vs. Reference ORF:</strong> '
+            f'{html.escape(dom_str)}. The plasmid reads appear to carry a fixed mutation relative to the reference ORF in parameters.txt.</div>'
+        )
+    banners_html = "\n  ".join(banners)
+
     html_doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -648,6 +695,8 @@ def generate_qc_outputs(
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 24px; color: #222; background: #fafafa; }}
   h1 {{ margin-bottom: 4px; }}
   .meta {{ color: #555; margin-bottom: 20px; font-size: 14px; }}
+  .banner-warn {{ background: #fdf5f6; border-left: 4px solid #ca7682; color: #3a060d; padding: 12px 16px; border-radius: 0 6px 6px 0; margin-bottom: 16px; font-size: 14px; }}
+  .banner-ok {{ background: #f4f9fc; border-left: 4px solid #1d7aab; color: #176082; padding: 10px 15px; border-radius: 0 6px 6px 0; margin-bottom: 16px; font-size: 13px; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 24px; }}
   .stat {{ background: #fff; border: 1px solid #e0e0e0; border-radius: 8px; padding: 14px; }}
   .stat .label {{ font-size: 12px; color: #666; text-transform: uppercase; }}
@@ -660,6 +709,7 @@ def generate_qc_outputs(
 <body>
   <h1>subassembly-lite QC Report: {html.escape(cfg.title)}</h1>
   <div class="meta">Input: <code>{html.escape(str(cfg.infastq))}</code> | Mode: <b>{html.escape(cfg.cluster_mode)}</b> | Runtime: <b>{sum(timings.values()):.1f}s</b></div>
+  {banners_html}
   <div class="grid">
     <div class="stat"><div class="label">Total Reads</div><div class="val">{dataset.total_reads:,}</div></div>
     <div class="stat"><div class="label">Passing Reads</div><div class="val">{dataset.passing_reads:,} ({dataset.passing_reads/max(1,dataset.total_reads)*100:.1f}%)</div></div>
