@@ -13,6 +13,7 @@ from subassembly_lite.align_extract import calibrate_quality_thresholds
 from subassembly_lite.config import parse_parameter_file, parse_sample_sheet
 from subassembly_lite.pipeline import run_library
 from subassembly_lite.probe import probe_fastq
+from subassembly_lite.provenance import build_subassembly_catalog
 from subassembly_lite.slack import (
     DEFAULT_CHANNEL,
     DEFAULT_RSYNC_HOST,
@@ -253,6 +254,21 @@ def notify_slack_cmd(
         rsync_host=rsync_host,
         dry_run=not send,
     )
+    click.echo(json.dumps(res, indent=2))
+
+
+@main.command("catalog")
+@click.argument("subassembly_root", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option(
+    "-o",
+    "--output-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Output directory for subassemblies.tsv and subassemblies.html (default: SUBASSEMBLY_ROOT).",
+)
+def catalog_cmd(subassembly_root: Path, output_dir: Path | None) -> None:
+    """Scan SUBASSEMBLY_ROOT for subassembly-lite qc/summary.json files and emit subassemblies.tsv + subassemblies.html."""
+    res = build_subassembly_catalog(subassembly_root, output_dir=output_dir)
     click.echo(json.dumps(res, indent=2))
 
 

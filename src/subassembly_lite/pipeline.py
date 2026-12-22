@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import resource
 import sys
 import time
@@ -11,6 +12,7 @@ from subassembly_lite.align_extract import align_and_extract
 from subassembly_lite.barcode_graph import find_barcode_neighbors
 from subassembly_lite.cluster import cluster_reads
 from subassembly_lite.config import RunConfig
+from subassembly_lite.provenance import build_subassembly_catalog
 from subassembly_lite.qc import generate_qc_outputs
 from subassembly_lite.translate import translate_and_filter, write_cluster_outputs
 
@@ -95,6 +97,15 @@ def run_library(
 
     total_sec = time.perf_counter() - t_total
     timings["total"] = total_sec
+
+    # Optional auto-refresh of central subassemblies.tsv/html when SUBASSEMBLY_OUTPUTS_ROOT is set
+    cat_root = os.environ.get("SUBASSEMBLY_OUTPUTS_ROOT", "").strip()
+    if cat_root and not skip_qc:
+        try:
+            build_subassembly_catalog(Path(cat_root))
+        except Exception as exc:
+            log_fn(f"      WARNING: Failed to auto-refresh catalog at {cat_root}: {exc}")
+
     log_fn(
         f"=== Done ({cfg.title}) in {total_sec:.1f}s | Peak RSS: {_peak_rss_mb():.0f} MB ==="
     )

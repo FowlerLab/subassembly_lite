@@ -25,7 +25,8 @@ subassembly_lite/
 ├── pyproject.toml                       # Package metadata, deps, CLI entrypoint (subassembly-lite)
 ├── uv.lock                              # Locked cross-platform dependency graph
 ├── src/subassembly_lite/
-│   ├── cli.py                           # Click CLI: `run`, `batch`, `inspect`, `probe`, `notify-slack`
+│   ├── cli.py                           # Click CLI: `run`, `batch`, `inspect`, `probe`, `catalog`, `notify-slack`
+│   ├── provenance.py                    # NFS-safe PacBio subassembly catalog (`subassemblies.tsv` + `subassemblies.html`)
 │   ├── config.py                        # Parses `parameters.txt` & FowlerLab CSV sample sheets
 │   ├── read_io.py                       # Unified native FASTQ / FASTQ.GZ / BAM streaming (zero samtools)
 │   ├── probe.py                         # Offline FASTQ/BAM probe (consensus, barcodes, 6-frame ORF, tile, Q-scale)
@@ -80,6 +81,9 @@ MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite batch sample_sheet.csv \
   --output-dir /path/to/output \
   --defaults params.yaml \
   --resume
+
+# Rebuild central PacBio subassembly catalog (subassemblies.tsv + subassemblies.html)
+uv run subassembly-lite catalog /net/fowler/vol1/shared/pipeline_outputs/SUBASSEMBLY
 
 # Preview (dry-run) or send a run summary + native QC PDF to #ngs_sequencing
 MPLCONFIGDIR=/tmp/mpl_cache uv run subassembly-lite notify-slack \

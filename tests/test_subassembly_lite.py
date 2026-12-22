@@ -908,3 +908,97 @@ def test_probe_mane_select_mismatch_propagation_and_dominant_sub_qc(
     assert "banner-warn" in html_txt
     assert expected_diff in html_txt
     assert "Dominant Background Substitution" in html_txt
+
+
+def test_build_subassembly_catalog(tmp_path: Path):
+    """Verify build_subassembly_catalog scans qc/summary.json, skips __MACOSX, flags __fastq_check as test, and writes TSV/HTML."""
+    import csv
+    import json
+    from subassembly_lite.provenance import SUBASSEMBLY_CATALOG_COLUMNS, build_subassembly_catalog
+
+    root = tmp_path / "SUBASSEMBLY"
+    # Active run under legacy_LUTs/20261217_manypacbios
+    c1 = root / "legacy_LUTs" / "20261217_manypacbios" / "runs" / "bc2015_EGFR_SB2_act" / "m84046_260906_235941_s3.hifi_reads.bc2015_EGFR_SB2_act_clustering"
+    (c1 / "qc").mkdir(parents=True)
+    (c1 / "clusters_transl_softfilter.csv.gz").write_bytes(b"fake")
+    (c1 / "qc" / "qc_report.html").write_text("<html>ok</html>", encoding="utf-8")
+    (c1 / "qc" / "summary.json").write_text(
+        json.dumps(
+            {
+                "title": "bc2015_EGFR_SB2_act",
+                "fastq": "/data/m84046_260906_235941_s3.hifi_reads.bc2015_EGFR_SB2_act.bam",
+                "cluster_mode": "uptag",
+                "parameters": {"barcode": "NNNNNNNNNNNNNNNN", "median_bc_q": 40.0},
+                "reads": {"total": 2_000_000, "passing": 1_700_000, "pass_rate": 0.85},
+                "clusters": {
+                    "unique_up_barcodes": 150000,
+                    "soft_filtered": 130000,
+                    "strict_filtered": 95000,
+                    "nonunique_up_fraction": 0.25,
+                    "distinct_aa_substitutions_covered": 6500,
+                    "orf_aa_length": 1210,
+                    "single_aa_substitution_clones": 100000,
+                    "wt_or_silent_clones": 200,
+                    "frameshift_clones": 5000,
+                    "inframe_indel_clones": 10000,
+                },
+                "barcode_frequency": {
+                    "possible_aa_subs": 24200,
+                    "top_50_pct": {"usable_soft_fraction": 0.995, "min_reads": 12},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # __fastq_check duplicate -> status=test, plus low pass rate warning
+    c2 = root / "legacy_LUTs" / "20261217_manypacbios" / "runs" / "bc2015_EGFR_SB2_act__fastq_check" / "m84046_260906_235941_s3.hifi_reads.bc2015_EGFR_SB2_act_clustering"
+    (c2 / "qc").mkdir(parents=True)
+    (c2 / "qc" / "summary.json").write_text(
+        json.dumps(
+            {
+                "title": "bc2015_EGFR_SB2_act",
+                "fastq": "/data/m84046_260906_235941_s3.hifi_reads.bc2015_EGFR_SB2_act.fastq.gz",
+                "cluster_mode": "uptag",
+                "parameters": {"barcode": "NNNNNNNNNNNNNNNN", "median_bc_q": 40.0},
+                "reads": {"total": 1000, "passing": 400, "pass_rate": 0.40},
+                "clusters": {"soft_filtered": 100, "strict_filtered": 80, "nonunique_up_fraction": 0.1, "orf_aa_length": 100},
+                "barcode_frequency": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # __MACOSX junk must be ignored
+    junk = root / "legacy_LUTs" / "20261217_manypacbios" / "__MACOSX" / "qc"
+    junk.mkdir(parents=True)
+    (junk / "summary.json").write_text('{"reads": {}, "clusters": {}}', encoding="utf-8")
+
+    res = build_subassembly_catalog(root)
+    assert res["n_subassemblies"] == 2
+    assert res["n_active"] == 1
+    tsv_path = Path(res["tsv_path"])
+    html_path = Path(res["html_path"])
+    assert tsv_path.is_file()
+    assert html_path.is_file()
+
+    with tsv_path.open("r", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh, delimiter="\t"))
+    assert list(rows[0].keys()) == SUBASSEMBLY_CATALOG_COLUMNS
+    active = next(r for r in rows if r["status"] == "active")
+    test_row = next(r for r in rows if r["status"] == "test")
+    assert active["gene"] == "EGFR"
+    assert active["run_date"] == "2026-09-06"
+    assert active["pacbio_movie"] == "m84046_260906_235941_s3"
+    assert active["pacbio_run"] == "20261217_manypacbios"
+    assert active["top50_usable_soft_pct"] == "99.5"
+    assert active["warnings"] == ""
+    assert "clusters_transl_softfilter.csv.gz" in active["lut_csv"]
+    assert "Low read pass rate" in test_row["warnings"]
+    assert "Missing softfilter/filtered LUT CSV" in test_row["warnings"]
+
+    from subassembly_lite.provenance import _infer_gene
+    assert _infer_gene("bc2068_GRIN2A_abu") == "GRIN2A"
+    assert _infer_gene("bc2069_CRAFV492E_nterm_act") == "CRAF"
+    assert _infer_gene("bc2016_ARAFc_V453E_abu") == "ARAF"
+    assert _infer_gene("bc2062_pAH05") == "pAH05"
