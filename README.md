@@ -1,6 +1,6 @@
 # subassembly_lite
 
-A fast, cross-platform, single-command re-implementation of [Pacybara](https://github.com/rothlab/pacybara) (Weile et al., *Bioinformatics* 2024, [PMC9980134](https://pmc.ncbi.nlm.nih.gov/articles/PMC9980134/)) for long-read PacBio HiFi / Revio barcode-to-genotype subassembly on **laptops, desktops, or an SGE HPC cluster** — with **zero Conda, zero Docker, zero `samtools`, and zero R dependencies**. Built as the PacBio long-read sibling of [`bclconvert`](https://github.com/FowlerLab/bclconvert) (Illumina demux) and [`seqtoscore`](https://github.com/FowlerLab/seqtoscore) (short-read barcode counting & variant scoring).
+A fast, cross-platform, single-command re-implementation of [Pacybara](https://github.com/rothlab/pacybara) (Weile et al., *Bioinformatics* 2024, [PMC9980134](https://pmc.ncbi.nlm.nih.gov/articles/PMC9980134/)) for long-read PacBio HiFi / Revio barcode-to-genotype subassembly on **laptops, desktops, or an SGE HPC cluster** — with **zero Conda, zero Docker, zero `samtools`, and zero R dependencies**. Built as the PacBio long-read Tier-1A sibling of [`bclconvert`](https://github.com/FowlerLab/bclconvert) (Illumina demux), [`seqtoscore`](https://github.com/FowlerLab/seqtoscore) (short-read barcode counting & variant scoring), [`dms_basic_analysis`](https://github.com/FowlerLab/dms_basic_analysis) (multi-tile assembly, biological analysis & MaveDB), and [`fowler-dashboard`](https://github.com/FowlerLab/fowler-dashboard).
 
 ## Benchmarks (Apple M4, 10 cores, 32 GB RAM)
 

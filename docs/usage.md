@@ -87,7 +87,7 @@ CTAGCGCCGGTCTTAA...TGTACANNNNNNNNNNNNNNNNTGTACA...ATGGAGCCACCACGG...TAGGAGCTCGCT
 | `ORFEND` | *(required)* | 1-based inclusive end position of the coding sequence (`(ORFEND - ORFSTART + 1) % 3 == 0`). |
 | `MINBCQ` | `32` | Minimum mean Phred quality across the extracted barcode bases. |
 | `MINQUAL` | `27` | Minimum base Phred quality for a variant call (variants below this count as quality drops). |
-| `MAXQDROPS` | `4` | Maximum low-quality variant drops allowed per read before failing `failQC`. |
+| `MAXQDROPS` | `5` (`run`) / `4` (`batch`) | Maximum low-quality variant drops allowed per read before failing `failQC`. |
 | `MAXDIFF` | `1` | Maximum Levenshtein edit distance for merging barcode clusters (`0`–`3`). |
 | `MINJACCARD` | `0.2` | Minimum genotype Jaccard similarity required to merge two clusters/reads. |
 | `MINMATCHES` | `1` | Minimum number of shared mutations required to merge two non-WT genotypes. |
@@ -116,7 +116,7 @@ uv run subassembly-lite run pacybara_parameters.txt [OPTIONS]
 | `--omit-read-ids` | Omit pipe-delimited read IDs from output CSVs to save RAM/disk on 10M+ read runs. |
 | `--full-amplicon` | Align the entire plasmid/amplicon instead of the default active `[barcode .. ORF] ± 200 bp` window. |
 | `--keep-extract` | Also write intermediate `genoExtract.csv.gz` per-read extraction file. |
-| `--skip-qc` | Skip generating the QC PDFs and `qc_report.html` (still writes `summary.json` metrics). |
+| `--skip-qc` | Skip generating the `qc/` bundle (`qc_report.html`, QC PDFs, `summary.json`) and skip auto-updating `subassemblies.tsv` (useful for fast 10k-read smoke tests). |
 
 ### `subassembly-lite batch`
 
