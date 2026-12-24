@@ -1002,3 +1002,84 @@ def test_build_subassembly_catalog(tmp_path: Path):
     assert _infer_gene("bc2069_CRAFV492E_nterm_act") == "CRAF"
     assert _infer_gene("bc2016_ARAFc_V453E_abu") == "ARAF"
     assert _infer_gene("bc2062_pAH05") == "pAH05"
+
+
+def test_consensus_strict_majority_blocks_size2_and_size3_revio_single_read_indels(tmp_path: Path):
+    """Regression test: high-Q (Revio Q40-Q93) single-read homopolymer indels in size=2/3 clusters must not be called."""
+    import csv
+    amp, orf_s, orf_e, bc = _make_synthetic_amplicon()
+    cfg = RunConfig(
+        title="revio_size2_consensus",
+        infastq=tmp_path / "reads.fastq.gz",
+        workspace=tmp_path / "ws",
+        amplicon_name="synth",
+        amplicon_seq=amp,
+        barcode=bc,
+        orf_start=orf_s,
+        orf_end=orf_e,
+        max_qdrops=5,
+        min_bcq=20,
+        min_jaccard=0.2,
+        min_matches=1,
+        max_diff=1,
+        min_qual=27,
+        cluster_mode="uptag",
+    )
+    ref = cfg.ref_nobc
+    p1, p2 = cfg.barcode_positions_nobc_0based
+    o0 = cfg.orf_start_nobc_0based
+
+    def _sub(seq: str, rel1: int) -> str:
+        idx = o0 + rel1 - 1
+        alt = "C" if seq[idx] != "C" else "G"
+        return seq[:idx] + alt + seq[idx + 1 :]
+
+    def _wrap(body: str, ubc: str, qchar: str = "~") -> tuple[str, str]:
+        # '~' = Phred Q93 (Revio HiFi high-Q)
+        s = body[:p1] + ubc + body[p1:p2] + "TTTTTTTTTTTTTTTT" + body[p2:]
+        return s, qchar * len(s)
+
+    reads: list[tuple[str, str, str]] = []
+
+    # 1. size=2 cluster: shared missense at rel1=4, but Read 0 has Q93 1-bp del at rel1=40 and Read 1 has Q93 1-bp ins at rel1=60
+    bc_sz2_art = "ACACACACACACACAC"
+    body_m1 = _sub(ref, 4)
+    body_m1_del = body_m1[: o0 + 39] + body_m1[o0 + 40 :]
+    body_m1_ins = body_m1[: o0 + 59] + "A" + body_m1[o0 + 59 :]
+    reads.append(("sz2_art_0", *_wrap(body_m1_del, bc_sz2_art, "~")))
+    reads.append(("sz2_art_1", *_wrap(body_m1_ins, bc_sz2_art, "~")))
+
+    # 2. size=3 cluster: shared missense at rel1=16, Read 0 has a Q93 1-bp del at rel1=49 (93 > 27*2 = 54)
+    bc_sz3_art = "GTGTGTGTGTGTGTGT"
+    body_m2 = _sub(ref, 16)
+    body_m2_del = body_m2[: o0 + 48] + body_m2[o0 + 49 :]
+    reads.append(("sz3_art_0", *_wrap(body_m2_del, bc_sz3_art, "~")))
+    reads.append(("sz3_art_1", *_wrap(body_m2, bc_sz3_art, "~")))
+    reads.append(("sz3_art_2", *_wrap(body_m2, bc_sz3_art, "~")))
+
+    # 3. size=2 cluster: BOTH reads genuinely share a real 1-bp deletion at rel1=31 -> MUST still be called!
+    bc_sz2_real_fs = "CGCGCGCGCGCGCGCG"
+    body_real_fs = ref[: o0 + 30] + ref[o0 + 31 :]
+    reads.append(("sz2_realfs_0", *_wrap(body_real_fs, bc_sz2_real_fs, "~")))
+    reads.append(("sz2_realfs_1", *_wrap(body_real_fs, bc_sz2_real_fs, "~")))
+
+    with gzip.open(cfg.infastq, "wt", encoding="ascii") as fh:
+        for rid, s, q in reads:
+            fh.write(f"@{rid}\n{s}\n+\n{q}\n")
+
+    run_library(cfg, workers=1, skip_qc=True, log_fn=lambda *_: None)
+    out_csv = cfg.workspace / "reads_clustering" / "clusters_transl_softfilter.csv.gz"
+    with gzip.open(out_csv, "rt", encoding="utf-8") as fh:
+        by_bc = {r["upBarcode"]: r for r in csv.DictReader(fh)}
+
+    assert bc_sz2_art in by_bc
+    assert "fs" not in (by_bc[bc_sz2_art]["aaChanges"] or "").lower()
+    assert "del" not in (by_bc[bc_sz2_art]["geno"] or "") and "ins" not in (by_bc[bc_sz2_art]["geno"] or "")
+
+    assert bc_sz3_art in by_bc
+    assert "fs" not in (by_bc[bc_sz3_art]["aaChanges"] or "").lower()
+    assert "del" not in (by_bc[bc_sz3_art]["geno"] or "")
+
+    assert bc_sz2_real_fs in by_bc
+    assert "fs" in (by_bc[bc_sz2_real_fs]["aaChanges"] or "").lower()
+

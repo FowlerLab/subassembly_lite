@@ -406,7 +406,12 @@ def cluster_reads(
         if size == 0:
             continue
 
-        # Consensus genotype
+        # Consensus genotype:
+        # For clusters of size >= 2, require strict majority read support (cnt * 2 > size,
+        # e.g. 2/2 for size=2 and >=2/3 for size=3) in addition to the Pacybara quality check.
+        # Without strict majority, PacBio Revio HiFi Q40-Q93 single-read homopolymer indels
+        # pass `mq[mid] - min_qual * (size - cnt) > 0` in size=2 (and Q>54 in size=3),
+        # turning ~45-52% of size=2 clusters into false-positive frameshifts.
         mc = c_mut_cnt[cid]
         mq = c_mut_qsum[cid]
         if size == 1:
@@ -415,7 +420,9 @@ def cluster_reads(
             called = [
                 mut_strs[mid]
                 for mid, cnt in mc.items()
-                if (mq[mid] - min_qual * (size - cnt)) > 0
+                if cnt * 2 > size
+                and mq[mid] >= min_qual
+                and (mq[mid] - min_qual * (size - cnt)) > 0
             ]
         if not called:
             geno_str = "="
